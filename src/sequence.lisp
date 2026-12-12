@@ -1,2 +1,427 @@
-;;;; See docs/PLAN.md.
+;;;; cl: integration: SEQ:ITERATOR is a CL:SEQUENCE.  Methods on the sb-sequence
+;;;; generics (trivial-extensible-sequences, nickname SEQUENCE:) make the standard
+;;;; sequence functions work on iterators.  See docs/PLAN.md.
+;;;;
+;;;; Everything here consumes the iterator it is given (iterators are single-pass).
+;;;; Functions that return a sequence return a lazy ITERATOR sharing the source.
+;;;; Keywords that need the whole sequence (:from-end with :count, searches with
+;;;; :from-end) collect the remaining elements into a vector first.
 (in-package #:seq)
+(declaim (optimize (speed 1) (safety 1) (debug 0))
+         (sb-ext:muffle-conditions sb-ext:compiler-note))
+
+(define-condition unknown-length-error (sequence:protocol-unimplemented)
+  ((hint :initarg :hint :initform nil :reader unknown-length-error-hint))
+  (:report (lambda (c s)
+             (format s "~S is not supported on ~S: ~A"
+                     (sequence:protocol-unimplemented-operation c)
+                     (type-error-datum c)
+                     (or (unknown-length-error-hint c)
+                         "an iterator has no random access; use SEQ:COLLECT first"))))
+  (:documentation "Signalled (as SEQUENCE:PROTOCOL-UNIMPLEMENTED) for sequence
+operations that an iterator cannot support."))
+
+(defun unsupported (it operation hint)
+  (error 'unknown-length-error :datum it :expected-type 'sequence
+                               :operation operation :hint hint))
+
+(defmethod sequence:length ((it iterator))
+  (multiple-value-bind (lo hi) (size-hint it)
+    (if (and hi (= lo hi))
+        lo
+        (unsupported it 'length
+                     "the size hint is not exact; use SEQ:COUNT (consumes) or SEQ:COLLECT"))))
+
+(defmethod sequence:elt ((it iterator) index)
+  (declare (ignore index))
+  (unsupported it 'elt "iterators have no random access"))
+
+(defmethod (setf sequence:elt) (new (it iterator) index)
+  (declare (ignore new index))
+  (unsupported it '(setf elt) "iterators are read-only"))
+
+(defmethod sequence:emptyp ((it iterator))
+  (not (nth-value 1 (peek it))))
+
+(defmethod sequence:adjust-sequence ((it iterator) length &key initial-element initial-contents)
+  (declare (ignore length initial-element initial-contents))
+  (unsupported it 'adjust-sequence "iterators have a fixed, unknown length"))
+
+(defmethod sequence:fill ((it iterator) item &key start end)
+  (declare (ignore item start end))
+  (unsupported it 'fill "iterators are read-only"))
+
+(defmethod sequence:replace ((it iterator) other &key start1 end1 start2 end2)
+  (declare (ignore other start1 end1 start2 end2))
+  (unsupported it 'replace "iterators are read-only"))
+
+;;; Windows and helpers
+
+(defun window (it start end)
+  "IT restricted to the indices [START, END) as a lazy iterator (IT itself when unrestricted)."
+  (let ((start (or start 0)) (src it))
+    (when (and end (< end start))
+      (error "Bounding indices ~S and ~S are invalid." start end))
+    (when (plusp start) (setf src (skip start src)))
+    (when end (setf src (take (- end start) src)))
+    src))
+
+(defun vector-of (it &optional start end)
+  (collect-simple-vector (window it start end)))
+
+(defun designator-fn (f)
+  (and f (ensure-fn f)))
+
+(defun keyed (pred key)
+  "PRED applied to (KEY x)."
+  (declare (function pred))
+  (if key
+      (let ((key (ensure-fn key)))
+        (declare (function key))
+        (lambda (x) (funcall pred (funcall key x))))
+      pred))
+
+(defun item-pred (item test test-not key)
+  "The predicate matching elements against ITEM like the TEST / TEST-NOT / KEY keywords."
+  (let ((test (cond (test-not (let ((tn (ensure-fn test-not)))
+                                (lambda (a b) (not (funcall tn a b)))))
+                    (test (ensure-fn test))
+                    (t #'eql))))
+    (declare (function test))
+    (keyed (lambda (x) (funcall test item x)) key)))
+
+(defun negate (pred)
+  (let ((pred (ensure-fn pred)))
+    (declare (function pred))
+    (lambda (x) (not (funcall pred x)))))
+
+;;; Cursors: the state of the sb-sequence iteration protocol.  The element is
+;;; pulled lazily, so a consumer that stops early never over-pulls.
+
+(defstruct (cursor (:constructor make-cursor (nx)))
+  (nx nil :type function)
+  (cur nil)
+  (ok nil)
+  (fetched nil)
+  (index 0 :type fixnum))
+
+(defun cursor-fetch (c)
+  (unless (cursor-fetched c)
+    (multiple-value-bind (x ok) (funcall (cursor-nx c))
+      (setf (cursor-cur c) x (cursor-ok c) ok (cursor-fetched c) t)))
+  c)
+
+(defun cursor-endp (c) (not (cursor-ok (cursor-fetch c))))
+(defun cursor-element (c) (cursor-cur (cursor-fetch c)))
+(defun cursor-step (c)
+  (cursor-fetch c)
+  (setf (cursor-fetched c) nil)
+  (incf (cursor-index c))
+  c)
+
+(defmethod sequence:make-simple-sequence-iterator ((it iterator) &key from-end start end)
+  (if from-end
+      (sequence:make-simple-sequence-iterator (vector-of it start end) :from-end t)
+      (values (make-cursor (%next (window it start end))) nil nil)))
+
+(defmethod sequence:iterator-step ((it iterator) cursor from-end)
+  (declare (ignore from-end))
+  (cursor-step cursor))
+(defmethod sequence:iterator-endp ((it iterator) cursor limit from-end)
+  (declare (ignore limit from-end))
+  (cursor-endp cursor))
+(defmethod sequence:iterator-element ((it iterator) cursor)
+  (cursor-element cursor))
+(defmethod sequence:iterator-index ((it iterator) cursor)
+  (cursor-index cursor))
+(defmethod sequence:iterator-copy ((it iterator) cursor)
+  (declare (ignore cursor))
+  (unsupported it 'iterator-copy "iterators are single-pass and cannot be copied"))
+
+(defmethod sequence:make-sequence-iterator ((it iterator) &key from-end start end)
+  (if from-end
+      (sequence:make-sequence-iterator (vector-of it start end) :from-end t)
+      (let ((c (make-cursor (%next (window it start end)))))
+        (values c nil nil
+                (lambda (seq c fe) (declare (ignore seq fe)) (cursor-step c))
+                (lambda (seq c lim fe) (declare (ignore seq lim fe)) (cursor-endp c))
+                (lambda (seq c) (declare (ignore seq)) (cursor-element c))
+                (lambda (new seq c) (declare (ignore new c))
+                  (unsupported seq '(setf elt) "iterators are read-only"))
+                (lambda (seq c) (declare (ignore seq)) (cursor-index c))
+                (lambda (seq c) (declare (ignore c))
+                  (unsupported seq 'iterator-copy "iterators are single-pass"))))))
+
+;;; Fold-based consumers
+
+(defmethod sequence:reduce (function (it iterator) &key from-end start end
+                                                      (initial-value nil iv-p) key)
+  (if from-end
+      (let ((v (vector-of it start end)))
+        (if iv-p
+            (cl:reduce function v :from-end t :initial-value initial-value :key key)
+            (cl:reduce function v :from-end t :key key)))
+      (let ((src (window it start end))
+            (f (ensure-fn function))
+            (key (designator-fn key)))
+        (declare (function f))
+        (flet ((run (acc)
+                 (if key
+                     (let ((key key))
+                       (declare (function key))
+                       (%do-fold (x src) (setf acc (funcall f acc (funcall key x)))))
+                     (%do-fold (x src) (setf acc (funcall f acc x))))
+                 acc))
+          (if iv-p
+              (run initial-value)
+              (multiple-value-bind (first ok) (next src)
+                (if ok
+                    (run (if key (funcall (the function key) first) first))
+                    (funcall f))))))))
+
+(defun find-core (it pred start end from-end)
+  "(values element index found-p) of the first (last when FROM-END) match of PRED."
+  (declare (function pred))
+  (if from-end
+      (let* ((v (vector-of it start end))
+             (i (cl:position-if pred v :from-end t)))
+        (if i
+            (values (svref v i) (+ i (or start 0)) t)
+            (values nil nil nil)))
+      (let ((src (window it start end)) (i (or start 0)))
+        (declare (fixnum i))
+        (block found
+          (%do-fold (x src)
+            (when (funcall pred x) (return-from found (values x i t)))
+            (incf i))
+          (values nil nil nil)))))
+
+(defun count-core (it pred start end)
+  (declare (function pred))
+  (let ((src (window it start end)) (n 0))
+    (declare (fixnum n))
+    (%do-fold (x src) (when (funcall pred x) (incf n)))
+    n))
+
+(macrolet ((def (name lead pred-form result &key item)
+             `(defmethod ,(intern (string name) '#:org.shirakumo.trivial-extensible-sequences)
+                  (,@lead (it iterator) &key from-end start end ,@(if item '(test test-not key) '(key)))
+                (declare (ignorable from-end))
+                (let ((pred ,pred-form))
+                  (declare (function pred))
+                  ,result))))
+  (def find (item) (item-pred item test test-not key)
+    (values (find-core it pred start end from-end)) :item t)
+  (def find-if (p) (keyed (ensure-fn p) key)
+    (values (find-core it pred start end from-end)))
+  (def find-if-not (p) (keyed (negate p) key)
+    (values (find-core it pred start end from-end)))
+  (def position (item) (item-pred item test test-not key)
+    (nth-value 1 (find-core it pred start end from-end)) :item t)
+  (def position-if (p) (keyed (ensure-fn p) key)
+    (nth-value 1 (find-core it pred start end from-end)))
+  (def position-if-not (p) (keyed (negate p) key)
+    (nth-value 1 (find-core it pred start end from-end)))
+  (def count (item) (item-pred item test test-not key)
+    (count-core it pred start end) :item t)
+  (def count-if (p) (keyed (ensure-fn p) key)
+    (count-core it pred start end))
+  (def count-if-not (p) (keyed (negate p) key)
+    (count-core it pred start end)))
+
+;;; Lazy edits: remove, delete, substitute
+
+(defun edit-iterator (it pred start end count new removep)
+  "Lazy iterator over IT where elements at indices [START, END) matching PRED are
+dropped (REMOVEP) or replaced by NEW, at most COUNT of them."
+  (declare (function pred))
+  (let* ((nx (%next it))
+         (fd (fold-fn it))
+         (i 0)
+         (start (or start 0))
+         (left (and count (cl:max count 0))))
+    (declare (function nx fd) (fixnum i start))
+    (flet ((hit (x)
+             (let ((idx i))
+               (incf i)
+               (and (>= idx start)
+                    (or (null end) (< idx (the fixnum end)))
+                    (or (null left) (plusp (the fixnum left)))
+                    (funcall pred x)
+                    (progn (when left (decf (the fixnum left))) t)))))
+      (make-iterator
+       (if removep
+           (lambda ()
+             (loop (multiple-value-bind (x ok) (funcall nx)
+                     (unless ok (return (values nil nil)))
+                     (unless (hit x) (return (values x t))))))
+           (lambda ()
+             (multiple-value-bind (x ok) (funcall nx)
+               (cond ((not ok) (values nil nil))
+                     ((hit x) (values new t))
+                     (t (values x t))))))
+       :fold (if removep
+                 (lambda (k) (declare (function k))
+                   (flet ((s (x) (unless (hit x) (funcall k x))))
+                     (declare (dynamic-extent #'s))
+                     (funcall fd #'s)))
+                 (lambda (k) (declare (function k))
+                   (flet ((s (x) (funcall k (if (hit x) new x))))
+                     (declare (dynamic-extent #'s))
+                     (funcall fd #'s))))
+       :size-hint (if removep (upper-hint it) (pass-hint it))))))
+
+(defun edit (it pred from-end count new removep start end fallback)
+  "Lazy unless FROM-END and COUNT are both given; then FALLBACK is called with a
+vector of all remaining elements and its result is wrapped in an iterator."
+  (if (and from-end count)
+      (iter (funcall (the function fallback) (vector-of it)))
+      (edit-iterator it pred start end count new removep)))
+
+(defun test-keys (test test-not key)
+  (nconc (and test (list :test test)) (and test-not (list :test-not test-not))
+         (and key (list :key key))))
+
+(defmacro define-edit-methods (&rest specs)
+  "Each spec is (name lead item-p removep).  LEAD is the leading lambda list; the
+tested value is the last of it and, for substitutions, NEW is the first."
+  `(progn
+     ,@(loop for (name lead item removep) in specs
+             collect
+             (let* ((sym (intern (string name) '#:org.shirakumo.trivial-extensible-sequences))
+                    (clname (intern (string name) :cl))
+                    (tested (car (cl:last lead)))
+                    (new (and (not removep) (first lead)))
+                    (kind (cond (item :item) ((search "NOT" (string name)) :ifnot) (t :if))))
+               `(defmethod ,sym (,@lead (it iterator)
+                                 &key from-end start end count
+                                   ,@(if item '(test test-not key) '(key)))
+                  (edit it
+                        ,(ecase kind
+                           (:item `(item-pred ,tested test test-not key))
+                           (:if `(keyed (ensure-fn ,tested) key))
+                           (:ifnot `(keyed (negate ,tested) key)))
+                        from-end count ,new ,removep start end
+                        (lambda (v)
+                          (apply #',clname ,@lead v :start (or start 0) :end end :count count :from-end t
+                                 (test-keys ,@(if item '(test test-not key) '(nil nil key)))))))))))
+
+(define-edit-methods
+  (remove (item) t t)
+  (remove-if (predicate) nil t)
+  (remove-if-not (predicate) nil t)
+  (delete (item) t t)
+  (delete-if (predicate) nil t)
+  (delete-if-not (predicate) nil t)
+  (substitute (new old) t nil)
+  (substitute-if (new predicate) nil nil)
+  (substitute-if-not (new predicate) nil nil)
+  (nsubstitute (new old) t nil)
+  (nsubstitute-if (new predicate) nil nil)
+  (nsubstitute-if-not (new predicate) nil nil))
+
+(defmethod sequence:subseq ((it iterator) start &optional end)
+  (window it start end))
+
+;;; Collecting operations
+
+(defmethod sequence:sort ((it iterator) predicate &key key)
+  (iter (cl:sort (vector-of it) predicate :key key)))
+(defmethod sequence:stable-sort ((it iterator) predicate &key key)
+  (iter (cl:stable-sort (vector-of it) predicate :key key)))
+(defmethod sequence:reverse ((it iterator))
+  (iter (cl:nreverse (vector-of it))))
+(defmethod sequence:nreverse ((it iterator))
+  (iter (cl:nreverse (vector-of it))))
+
+(defmethod sequence:copy-seq ((it iterator))
+  ;; Buffers the remaining elements so IT stays usable and the copy is independent.
+  (let* ((v (vector-of it))
+         (a (iter v)))
+    (setf (%next it) (%next a) (%fold it) (%fold a) (%size-hint it) (%size-hint a))
+    (iter v)))
+
+(defmethod sequence:make-sequence-like ((it iterator) length &key (initial-element nil)
+                                                                  (initial-contents nil icp))
+  (iter (if icp
+            (cl:coerce initial-contents 'simple-vector)
+            (make-array length :initial-element initial-element))))
+
+;;; Lazy constructors: cl:map, cl:concatenate and cl:merge with result type ITERATOR
+
+(defmethod sequence:map ((proto iterator) function sequence &rest sequences)
+  (apply #'map function sequence sequences))
+
+(defmethod sequence:concatenate ((proto iterator) &rest sequences)
+  (apply #'chain sequences))
+
+(defmethod sequence:merge ((proto iterator) sequence1 sequence2 predicate &key key)
+  (let ((a (iter sequence1)) (b (iter sequence2))
+        (p (ensure-fn predicate))
+        (key (designator-fn key))
+        (ax nil) (aok nil) (bx nil) (bok nil) (afetched nil) (bfetched nil))
+    (declare (function p))
+    (flet ((k (x) (if key (funcall (the function key) x) x)))
+      (make-iterator
+       (lambda ()
+         (unless afetched (setf (values ax aok) (next a) afetched t))
+         (unless bfetched (setf (values bx bok) (next b) bfetched t))
+         (cond ((and (not aok) (not bok)) (values nil nil))
+               ;; stable: B wins only when strictly less than A
+               ((and bok (or (not aok) (funcall p (k bx) (k ax))))
+                (setf bfetched nil)
+                (values bx t))
+               (t (setf afetched nil)
+                  (values ax t))))))))
+
+;;; Two-sequence operations: search buffers iterator arguments; mismatch is
+;;; lazy and lock-step unless :from-end needs the end.
+
+(defun buffered (x)
+  (if (iteratorp x) (vector-of x) x))
+
+(defun mismatch-core (s1 s2 from-end test test-not key start1 end1 start2 end2)
+  (let ((start1 (or start1 0))
+        (tests (test-keys test test-not key)))
+    (if from-end
+        (let ((i (apply #'cl:mismatch (vector-of (iter s1) start1 end1)
+                        (vector-of (iter s2) start2 end2) :from-end t tests)))
+          (and i (+ i start1)))
+        (let ((a (%next (window (iter s1) start1 end1)))
+              (b (%next (window (iter s2) start2 end2)))
+              (test (item-test test test-not))
+              (key (designator-fn key))
+              (i 0))
+          (declare (function a b test) (fixnum i))
+          (loop
+            (multiple-value-bind (x xok) (funcall a)
+              (multiple-value-bind (y yok) (funcall b)
+                (cond ((and (not xok) (not yok)) (return nil))
+                      ((or (not xok) (not yok)) (return (+ start1 i)))
+                      ((not (funcall test (if key (funcall (the function key) x) x)
+                                     (if key (funcall (the function key) y) y)))
+                       (return (+ start1 i))))
+                (incf i))))))))
+
+(defun item-test (test test-not)
+  (cond (test-not (let ((tn (ensure-fn test-not)))
+                    (lambda (a b) (not (funcall tn a b)))))
+        (test (ensure-fn test))
+        (t #'eql)))
+
+(macrolet ((def (&rest specializers)
+             `(progn
+                (defmethod sequence:search (,@specializers &rest keys &key &allow-other-keys)
+                  (apply #'cl:search (buffered sequence1) (buffered sequence2) keys))
+                (defmethod sequence:mismatch (,@specializers &key from-end start1 end1 start2 end2
+                                                               test test-not key)
+                  (mismatch-core sequence1 sequence2 from-end test test-not key
+                                 start1 end1 start2 end2)))))
+  (def (sequence1 iterator) (sequence2 sequence))
+  (def (sequence1 sequence) (sequence2 iterator))
+  (def (sequence1 iterator) (sequence2 iterator)))
+
+(defmethod sequence:remove-duplicates ((it iterator) &rest keys &key &allow-other-keys)
+  (iter (apply #'cl:remove-duplicates (vector-of it) keys)))
+(defmethod sequence:delete-duplicates ((it iterator) &rest keys &key &allow-other-keys)
+  (iter (apply #'cl:remove-duplicates (vector-of it) keys)))

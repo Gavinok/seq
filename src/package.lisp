@@ -21,4 +21,7 @@
    #:position #:any #:all #:min #:max #:min-by #:max-by #:last #:nth
    #:partition
    ;; macros / fusion
-   #:do-iter #:->> #:define-fusion-source))
+   #:do-iter #:->> #:define-fusion-source
+   ;; fusion extension API
+   #:fusion-expand #:fusion-defer #:fusion-fn-call #:fusion-expand-consumer
+   #:fusion-expand-do-iter))
