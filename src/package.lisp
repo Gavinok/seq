@@ -1,0 +1,24 @@
+(defpackage #:seq
+  (:use #:cl)
+  (:local-nicknames (#:sequence #:org.shirakumo.trivial-extensible-sequences))
+  ;; Rust-style names that collide with CL.  Intended use is a package-local
+  ;; nickname, e.g. (:local-nicknames (#:it #:seq)) and then (it:map ...).
+  (:shadow #:map #:reduce #:count #:find #:position #:last #:nth
+           #:min #:max #:inspect)
+  (:export
+   ;; core protocol
+   #:iterator #:iteratorp #:make-iterator #:next #:size-hint #:iter
+   #:empty-iterator-error
+   ;; sources
+   #:range #:repeat #:iterate #:unfold #:from-fn #:once #:empty
+   #:lines #:chars
+   ;; adapters
+   #:map #:filter #:filter-map #:map-while #:take #:take-while #:skip
+   #:skip-while #:step-by #:chain #:zip #:enumerate #:flat-map #:flatten
+   #:inspect #:scan #:peekable #:peek #:chunks #:windows #:cycle #:dedup
+   ;; consumers
+   #:fold #:reduce #:for-each #:collect #:sum #:product #:count #:find
+   #:position #:any #:all #:min #:max #:min-by #:max-by #:last #:nth
+   #:partition
+   ;; macros / fusion
+   #:do-iter #:->> #:define-fusion-source))
