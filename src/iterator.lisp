@@ -76,3 +76,8 @@ Methods exist for iterators (identity), lists, vectors, hash tables (yielding
 extensible sequence.  Libraries add methods for their own collections."))
 
 (defmethod iter ((it iterator)) it)
+
+(declaim (inline ensure-fn))
+(defun ensure-fn (f)
+  "Coerce a function designator F to a FUNCTION."
+  (if (functionp f) f (coerce f 'function)))

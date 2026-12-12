@@ -41,6 +41,12 @@ semantics, file ownership, conventions and how to verify work.
 - Every source and adapter that can provide a cheap `fold` should provide one.
   Every one that can compute a `size-hint` should provide one, and mark it exact
   when it is.
+- **SBCL 2.6.11 dispatch bug:** a fresh generic function with methods on both a
+  user subclass of `sequence` (such as `seq:iterator`) and on `sequence` itself
+  returns the `sequence` method from the second call onward. SBCL's own `sb-sequence:`
+  generics are not affected. In our own generics, never specialize on `sequence`;
+  use a `t` method with `typep`. Tests of generic dispatch must call each method
+  repeatedly and interleave argument types.
 - Docstrings on every exported symbol. Comments only where code needs explaining.
 
 ## Public API
