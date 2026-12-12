@@ -1,3 +1,266 @@
 (in-package #:seq/tests)
 (def-suite conc-tests :in seq)
 (in-suite conc-tests)
+
+(defun await (ch &optional (seconds 20))
+  "Receive one value from CH on the calling thread; fail instead of hanging."
+  (conc:select ((conc:recv ch v ok) (if ok v (error "channel closed")))
+               ((conc:recv (conc:after seconds)) (error "timed out"))))
+
+(defmacro in-thread (&body body)
+  "Run BODY on a thread; return its value."
+  (let ((res (gensym "RES")))
+    `(let ((,res (conc:make-channel 1)))
+       (conc:spawn (conc:send ,res (progn ,@body)))
+       (await ,res))))
+
+(defmacro in-fiber (&body body)
+  "Run BODY in a fiber; return its value."
+  (let ((res (gensym "RES")))
+    `(let ((,res (conc:make-channel 1)))
+       (conc:spawn-fiber (conc:send ,res (progn ,@body)))
+       (await ,res))))
+
+(defun filled-channel (list &key (capacity (length list)) (close t))
+  (let ((ch (conc:make-channel capacity)))
+    (dolist (x list) (conc:send ch x))
+    (when close (conc:close-channel ch))
+    ch))
+
+(defun drain (ch)
+  "What is left in the closed channel CH."
+  (loop for (v ok) = (multiple-value-list (conc:recv ch)) while ok collect v))
+
+(defun contains-symbol-p (tree name)
+  (cond ((symbolp tree) (and tree (search name (symbol-name tree)) t))
+        ((consp tree) (or (contains-symbol-p (car tree) name)
+                          (contains-symbol-p (cdr tree) name)))))
+
+;;; iter on channels
+
+(test iter-channel-methods
+  (let ((it (it:iter (filled-channel '(1 2 3 4)))))
+    (is (typep it 'it:iterator))
+    (is (equal '(1 t) (multiple-value-list (it:next it))))
+    (is (equal '(2 3 4) (funcall #'it:collect it)))
+    (is (equal '(nil nil) (multiple-value-list (it:next it)))))
+  (is (= 10 (funcall #'it:sum (it:iter (filled-channel '(1 2 3 4))))))
+  (is (null (funcall #'it:collect (it:iter (filled-channel '())))))
+  (is (equal '(2 4) (funcall #'it:collect
+                             (it:filter #'evenp (it:from-chan (filled-channel '(1 2 3 4)))))))
+  (signals type-error (it:from-chan 42)))
+
+(test iter-channel-interleaves-next-and-fold
+  (let ((it (it:iter (filled-channel '(1 2 3 4 5)))))
+    (is (= 1 (it:next it)))
+    (is (= 2 (funcall #'it:find #'evenp it)))
+    (is (= 3 (it:next it)))
+    (is (equal '(4 5) (funcall #'it:collect it)))))
+
+;;; fusion of channel sources
+
+(test from-chan-fuses
+  (let ((exp (funcall (compiler-macro-function 'it:sum)
+                      '(it:sum (it:map (lambda (x) (* 2 x)) (it:from-chan ch))) nil)))
+    (is (contains-symbol-p exp "RECV"))
+    (is (not (contains-symbol-p exp "MAKE-ITERATOR")))
+    (is (not (contains-symbol-p exp "FROM-CHAN")))))
+
+(defmacro both-ways (form &rest fns)
+  "FORM compiled fused and with FNS notinline; return (values fused unfused)."
+  `(values ,form (locally (declare (notinline ,@fns)) ,form)))
+
+(test fused-equals-unfused
+  (flet ((chan () (filled-channel (loop for i below 50 collect i))))
+    (macrolet ((check (consumer-form)
+                 `(multiple-value-bind (a b)
+                      (both-ways (let ((ch (chan))) ,consumer-form)
+                                 it:sum it:map it:filter it:take it:collect it:fold it:from-chan
+                                 it:count it:find it:last it:enumerate it:max)
+                    (is (equalp a b)))))
+      (check (it:sum (it:map (lambda (x) (* 3 x)) (it:filter #'evenp (it:from-chan ch)))))
+      (check (it:collect (it:take 7 (it:from-chan ch))))
+      (check (it:fold #'+ 100 (it:from-chan ch)))
+      (check (it:count (it:filter #'oddp (it:from-chan ch))))
+      (check (multiple-value-list (it:find (lambda (x) (> x 30)) (it:from-chan ch))))
+      (check (multiple-value-list (it:last (it:from-chan ch))))
+      (check (multiple-value-list (it:max (it:enumerate (it:from-chan ch)) :key #'car)))
+      (check (it:collect (it:map #'+ (it:from-chan ch) (it:range 1000)))))))
+
+(test do-iter-on-channel
+  (let ((ch (filled-channel '(1 2 3 4 5 6))) (seen '()))
+    (is (eq :stopped
+            (it:do-iter (x (it:filter #'oddp (it:from-chan ch)) (nreverse seen))
+              (push x seen)
+              (when (= x 3) (return :stopped)))))
+    (is (equal '(1 3) (reverse seen)))
+    (is (equal '(4 5 6) (drain ch)))))
+
+;;; threads
+
+(test thread-producer-consumer
+  (let ((ch (conc:make-channel 8)))
+    (conc:spawn (it:send-all (it:range 1000) ch :close t))
+    (is (= 499500 (in-thread (it:sum (it:from-chan ch)))))))
+
+(test thread-pipeline
+  (let ((a (conc:make-channel 4)) (b (conc:make-channel 4)))
+    (conc:spawn (it:send-all (it:range 100) a :close t))
+    (conc:spawn (it:send-all (it:map (lambda (x) (* x x)) (it:filter #'evenp (it:from-chan a)))
+                             b :close t))
+    (is (= (loop for i below 100 when (evenp i) sum (* i i))
+           (in-thread (it:sum (it:from-chan b)))))))
+
+(test thread-unbuffered-multiple-consumers
+  (let ((ch (conc:make-channel 0)) (out (conc:make-channel 4)))
+    (dotimes (i 4)
+      (conc:spawn (conc:send out (it:sum (it:from-chan ch)))))
+    (conc:spawn (it:send-all (it:range 1 101) ch :close t))
+    (is (= 5050 (loop repeat 4 sum (await out))))))
+
+;;; close semantics
+
+(test close-semantics
+  (is (= 0 (it:sum (it:from-chan (filled-channel '())))))
+  (let ((ch (conc:make-channel 4)))
+    (conc:send ch 1)
+    (conc:close-channel ch)
+    (is (equal '(1) (it:collect (it:from-chan ch))))
+    (is (equal '(nil nil) (multiple-value-list (conc:recv ch))))
+    (is (null (it:collect (it:from-chan ch)))))
+  ;; a consumer blocked on an open channel finishes when it is closed
+  (let ((ch (conc:make-channel 0)))
+    (conc:spawn (conc:send ch 5) (conc:send ch 6) (conc:close-channel ch))
+    (is (= 11 (in-thread (it:sum (it:from-chan ch))))))
+  ;; send-all closes only on request and returns the channel
+  (let ((ch (conc:make-channel 8)))
+    (is (eq ch (it:send-all '(1 2) ch)))
+    (is (eq ch (it:send-all #(3) ch :close nil)))
+    (is (not (conc:channel-closed-p ch)))
+    (is (eq ch (it:send-all (it:once 4) ch :close t)))
+    (is (conc:channel-closed-p ch))
+    (is (equal '(1 2 3 4) (drain ch)))
+    (signals conc:send-on-closed-channel (it:send-all '(9) ch))))
+
+;;; early exit leaves the remaining values receivable
+
+(test early-exit-leaves-values
+  (let ((ch (filled-channel '(1 2 3 4 5 6 7 8 9 10))))
+    (is (= 2 (it:find #'evenp (it:from-chan ch))))
+    (is (equal '(3 4 5) (it:collect (it:take 3 (it:from-chan ch)))))
+    (is (equal '(6 7) (it:collect (it:take-while (lambda (x) (< x 8)) (it:from-chan ch)))))
+    (is (equal '(9 10) (drain ch))))
+  (let ((ch (filled-channel '(1 2 3 4 5 6))))
+    (is (it:any #'evenp (it:from-chan ch)))
+    (is (equal '(3 4 5 6) (drain ch))))
+  ;; the dynamic iterator keeps the same invariant
+  (let* ((ch (filled-channel '(1 2 3 4 5 6))) (it (it:iter ch)))
+    (is (= 2 (funcall #'it:find #'evenp it)))
+    (is (equal '(3 4) (funcall #'it:collect (it:take 2 it))))
+    (is (equal '(5 6) (drain ch)))))
+
+;;; fibers
+
+(test fiber-fused-consumers
+  (let ((ch (filled-channel (loop for i below 100 collect i))))
+    (is (= (loop for i below 100 when (evenp i) sum (* 3 i))
+           (in-fiber (it:sum (it:map (lambda (x) (* 3 x))
+                                     (it:filter #'evenp (it:from-chan ch))))))))
+  (let ((ch (filled-channel '(5 6 7 8 9 10))))
+    (is (equal '(5 6 (7 8 9 10))
+               (in-fiber (let* ((a (it:find #'oddp (it:from-chan ch)))
+                                (b (it:nth 0 (it:from-chan ch))))
+                           (list a b (it:collect (it:from-chan ch))))))))
+  (is (equal '(10 24)
+             (in-fiber (list (it:fold #'+ 0 (it:from-chan (filled-channel '(1 2 3 4))))
+                             (it:reduce #'* (it:from-chan (filled-channel '(1 2 3 4))))))))
+  ;; ->> threads into a fused chain too
+  (is (= 12 (in-fiber (it:->> (filled-channel '(1 2 3 4))
+                              it:from-chan
+                              (it:filter #'evenp)
+                              (it:map (lambda (x) (* 2 x)))
+                              it:sum)))))
+
+(test fiber-producer-consumer-pipeline
+  (let ((a (conc:make-channel 4)) (b (conc:make-channel 4)) (res (conc:make-channel 1)))
+    (conc:spawn-fiber (it:send-all (it:range 200) a :close t))
+    (conc:spawn-fiber (it:send-all (it:map (lambda (x) (* 2 x)) (it:from-chan a)) b :close t))
+    (conc:spawn-fiber (conc:send res (it:sum (it:from-chan b))))
+    (is (= 39800 (await res)))))
+
+(test fiber-do-iter-early-exit
+  (let ((ch (filled-channel '(1 2 3 4 5 6))))
+    (is (eq :found
+            (in-fiber (it:do-iter (x (it:from-chan ch) :none)
+                        (when (> x 2) (return :found))))))
+    (is (equal '(4 5 6) (drain ch))))
+  (let ((ch (filled-channel '(1 2 3))) (acc '()))
+    (is (equal '(:done (3 2 1))
+               (in-fiber (it:do-iter (x (it:from-chan ch))
+                           (push x acc))
+                         (list :done acc))))))
+
+(test fiber-send-all-and-mixed-with-threads
+  (let ((ch (conc:make-channel 2)))
+    (conc:spawn-fiber (let ((n 3)) (it:send-all (it:take n (it:range 10)) ch :close (> n 0))))
+    (is (equal '(0 1 2) (in-thread (it:collect (it:from-chan ch))))))
+  ;; non-atomic channel and close forms keep left-to-right order
+  (let ((log '()) (ch (conc:make-channel 4)))
+    (is (eq ch (in-fiber (it:send-all (progn (push :iterable log) '(1 2))
+                                      (progn (push :channel log) ch)
+                                      :close (progn (push :close log) t)))))
+    (is (equal '(:iterable :channel :close) (reverse log)))
+    (is (equal '(1 2) (drain ch)))))
+
+(test fiber-fused-equals-unfused
+  (let ((ch (filled-channel (loop for i below 40 collect i))))
+    (let ((fused (in-fiber (it:collect (it:take 15 (it:filter #'oddp (it:from-chan ch)))))))
+      (is (equal '(1 3 5 7 9 11 13 15 17 19 21 23 25 27 29) fused))
+      (is (equal (loop for i from 30 below 40 collect i) (drain ch))))))
+
+;;; fibers park
+
+(test fused-consumer-parks-in-cps-output
+  (flet ((cps (form) (conc:cps-transform form 'k)))
+    (dolist (form '((it:sum (it:map (lambda (x) x) (it:from-chan ch)))
+                    (it:find #'evenp (it:from-chan ch))
+                    (it:collect (it:take 3 (it:from-chan ch)))
+                    (it:do-iter (x (it:from-chan ch)) (print x))
+                    (it:send-all '(1 2) ch)))
+      (let ((out (cps form)))
+        (is (contains-symbol-p out (if (eq (car form) 'it:send-all)
+                                       "%CPS-CONC:SEND"
+                                       "%CPS-CONC:RECV"))
+            "~S: no parking primitive" form)))
+    ;; a bare channel is an opaque iterator: nothing to park on
+    (is (not (contains-symbol-p (cps '(it:sum ch)) "%CPS-CONC:RECV")))))
+
+(test many-fibers-on-one-thread-do-not-deadlock
+  ;; With a single processor, a fiber that blocked its thread in RECV would
+  ;; starve the producer fiber and the test would time out.
+  (let ((sched (conc:make-scheduler :procs 1 :name "seq-conc-test"))
+        (n 200)
+        (res (conc:make-channel 200)))
+    (unwind-protect
+         (let ((chans (loop repeat n collect (conc:make-channel 0))))
+           (dolist (ch chans)
+             (conc:pexec (:fiber t :scheduler sched)
+               (conc:send res (it:sum (it:map (lambda (x) (* 2 x)) (it:from-chan ch))))))
+           (conc:pexec (:fiber t :scheduler sched)
+             (dolist (ch chans)
+               (it:send-all '(1 2 3) ch :close t)))
+           (is (= (* n 12) (loop repeat n sum (await res)))))
+      (conc:scheduler-shutdown sched :wait nil))))
+
+(test fused-pipeline-stages-on-one-thread
+  (let ((sched (conc:make-scheduler :procs 1 :name "seq-conc-test-2"))
+        (a (conc:make-channel 0)) (b (conc:make-channel 0)) (res (conc:make-channel 1)))
+    (unwind-protect
+         (progn
+           (conc:pexec (:fiber t :scheduler sched) (it:send-all (it:range 500) a :close t))
+           (conc:pexec (:fiber t :scheduler sched)
+             (it:send-all (it:filter #'evenp (it:from-chan a)) b :close t))
+           (conc:pexec (:fiber t :scheduler sched)
+             (conc:send res (it:sum (it:from-chan b))))
+           (is (= (loop for i below 500 when (evenp i) sum i) (await res))))
+      (conc:scheduler-shutdown sched :wait nil))))

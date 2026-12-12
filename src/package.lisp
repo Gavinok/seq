@@ -12,6 +12,8 @@
    ;; sources
    #:range #:repeat #:iterate #:unfold #:from-fn #:once #:empty
    #:lines #:chars
+   ;; seq/conc (defined only when that system is loaded)
+   #:from-chan #:send-all
    ;; adapters
    #:map #:filter #:filter-map #:map-while #:take #:take-while #:skip
    #:skip-while #:step-by #:chain #:zip #:enumerate #:flat-map #:flatten
