@@ -16,6 +16,9 @@
 (in-package #:seq)
 
 (defmethod iter ((ch conc:channel))
+  "An iterator over CH.  Its NEXT is an ordinary closure calling RECV, so inside a fiber
+it blocks the worker thread instead of parking.  In fibers, use (FROM-CHAN CH) as the
+source of a literal chain instead."
   (make-iterator (lambda () (conc:recv ch))
                  :fold (lambda (k)
                          (declare (function k))
@@ -54,10 +57,10 @@ CHANNEL when CLOSE is true.  Returns CHANNEL.  Inside a fiber the sends park."
 ;;; Fiber versions (see the header).
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (defun cps-fused-consumer (name args)
-    "The fused loop for (NAME . ARGS), or the plain function call when it cannot be fused."
-    (or (fusion-expand-consumer (cons name args) nil)
-        `(funcall (function ,name) ,@args)))
+  (defun cps-fused-consumer (form env)
+    "The fused loop for FORM, or FORM itself (EQ), which tells conc's CPS transformer
+to decline and treat FORM as a plain call."
+    (or (fusion-expand-consumer form env) form))
 
   (defun cps-send-all (iterable channel close)
     (let ((it (gensym "IT")) (ch (gensym "CH")) (cl (gensym "CLOSE")) (x (gensym "X")))
@@ -75,14 +78,16 @@ CHANNEL when CLOSE is true.  Returns CHANNEL.  Inside a fiber the sends park."
 (macrolet ((define-cps-consumers (&rest names)
              `(progn
                 ,@(mapcar (lambda (name)
-                            `(conc:define-cps-macro ,name (&rest args)
-                               (cps-fused-consumer ',name args)))
+                            `(conc:define-cps-macro ,name
+                                 (&whole form &rest args &environment env)
+                               (declare (ignore args))
+                               (cps-fused-consumer form env)))
                           names))))
   (define-cps-consumers fold reduce for-each collect sum product count find position
     any all min max last nth))
 
-(conc:define-cps-macro do-iter ((var iterable &optional result) &body body)
-  (fusion-expand-do-iter var iterable body result nil))
+(conc:define-cps-macro do-iter ((var iterable &optional result) &body body &environment env)
+  (fusion-expand-do-iter var iterable body result env))
 
 (conc:define-cps-macro send-all (iterable channel &key close)
   (cps-send-all iterable channel close))

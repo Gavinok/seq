@@ -17,7 +17,10 @@ exec ros -Q -- $0 "$@"
          (warned nil))
     (asdf:load-asd (merge-pathnames "seq.asd" here))
     (when conc-p
-      (asdf:load-asd (merge-pathnames "../conc/conc.asd" here)))
+      ;; Load conc first so only seq's own compiler warnings fail the run.
+      (asdf:load-asd (merge-pathnames "../conc/conc.asd" here))
+      (let ((*compile-verbose* nil) (*load-verbose* nil))
+        (asdf:load-system :conc)))
     (handler-bind ((warning (lambda (w)
                               (unless (typep w 'style-warning)
                                 (setf warned t)
