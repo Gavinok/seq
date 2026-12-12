@@ -72,6 +72,10 @@ before any ITER call or argument check).  TYPE is declared when not T."
 caller): CALLER builds a call form to F, inlining literal lambdas and #'NAME;
 any other form is evaluated once into a bound variable.  With NULLABLE a
 runtime NIL means \"identity\" and CALLER must be given exactly one variable."
+    (loop while (and (consp f) (symbolp (car f)) (not (member (car f) '(lambda function quote))))
+          do (multiple-value-bind (expansion expanded) (macroexpand-1 f *fusion-env*)
+               (unless expanded (return))
+               (setf f expansion)))
     (cond ((and nullable (null f))
            (values nil nil (lambda (a) a)))
           ((and (consp f) (eq (car f) 'lambda))
@@ -650,11 +654,9 @@ constant non-numbers do not make the compiler emit type-conflict warnings)."
 (macrolet ((define-compiler-macros (&rest names)
              `(progn
                 ,@(mapcar (lambda (name)
-                            `(eval-when (:compile-toplevel :load-toplevel :execute)
-                               (handler-bind ((style-warning #'muffle-warning))
-                                 (setf (compiler-macro-function ',name)
-                                       (lambda (form env)
-                                         (or (fusion-expand-consumer form env) form))))))
+                            `(define-compiler-macro ,name (&whole form &rest args &environment env)
+                               (declare (ignore args))
+                               (or (fusion-expand-consumer form env) form)))
                           names))))
   (define-compiler-macros fold reduce for-each collect sum product count find position
     any all min max last nth))

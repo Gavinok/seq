@@ -17,7 +17,7 @@
   "Like CL:REDUCE.  Without INITIAL-VALUE the first element seeds the
 accumulator; an empty IT then returns (F) with no arguments."
   (let ((f (ensure-fn f)) (src (iter it)))
-    (declare (function f))
+    (declare (function f) (notinline fold))
     (if iv-p
         (fold f initial-value src)
         (multiple-value-bind (first ok) (next src)

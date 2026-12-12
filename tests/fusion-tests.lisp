@@ -578,3 +578,18 @@
     (same (it:sum (it:map #'+ (it:range 5) (it:range 0 (expt 10 20) 3))))
     (same (it:sum (it:map #'+ (it:range 5) (it:range 0.0 10.0 1))))
     (same (it:collect (it:zip (it:range 3) (it:range fl 5))))))
+
+(defmacro fx-lambda (var &body body) `(lambda (,var) (declare (fixnum ,var)) ,@body))
+
+(test macro-function-forms-are-inlined
+  (let ((form '(it:sum (it:map (fx-lambda x (* 3 x)) (it:filter (fx-lambda x (evenp x)) (it:range 0 10))))))
+    (is (not (search "ENSURE-FN" (prin1-to-string (funcall (compiler-macro-function 'it:sum) form nil))))))
+  (same (it:sum (it:map (fx-lambda x (* 3 x)) (it:filter (fx-lambda x (evenp x)) (it:range 0 100))))))
+
+(test dynamic-multi-iterable-map
+  (flet ((dyn (&rest its) (locally (declare (notinline it:map it:collect)) (it:collect (apply #'it:map #'list its)))))
+    (is (equal (dyn '(1 2 3) '(a b)) '((1 a) (2 b))))
+    (is (equal (dyn '(1 2) '(a b c) '(x y z)) '((1 a x) (2 b y))))
+    (is (equal (dyn '(1 2 3) '(a b c) '(x y) '(p q r)) '((1 a x p) (2 b y q))))
+    (is (equal (dyn '() '(1)) '()))
+    (is (equal (dyn '(1) '()) '()))))
