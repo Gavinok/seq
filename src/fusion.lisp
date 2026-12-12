@@ -35,6 +35,12 @@ call's arguments and returns the fused expansion or NIL.")
 emit a (%FZ-CHOICE fast slow) next-form and register a guard in *FUSION-GUARDS*.")
   (defvar *fusion-guards* nil "Forms that are true when the fast version of the loop is usable.")
   (defvar %fz-choice '%fz-choice)
+  (defvar *fusion-top* nil "The consumer loop's top tag, for retries (see RETRY-FORM).")
+  (defvar *fusion-outer* nil
+    "True while expanding a node whose pull is the first thing the consumer's loop
+does, so that retrying means (GO *FUSION-TOP*): no state of an enclosing adapter
+has been touched yet.  Adapters pass it down only when that stays true.")
+  (defvar *fusion-self-outer* nil "The value *FUSION-OUTER* had for the node being expanded.")
 
   (defun fusion-choose (form which)
     "Replace every (%FZ-CHOICE fast slow) in FORM by the WHICH (:fast or :slow) branch."
@@ -110,9 +116,12 @@ runtime NIL means \"identity\" and CALLER must be given exactly one variable."
     "Expand the source form FORM.  Returns (values bindings decls next-form);
 NEXT-FORM yields the next element or does (GO DONE).  Forms that are not
 fusable sources become runtime iterators with a list/simple-vector fast path."
-    (let ((recognized (fusion-recognize form)))
+    (let ((recognized (fusion-recognize form))
+          (mine *fusion-outer*)
+          (*fusion-outer* nil))
       (if recognized
-          (funcall (first (gethash (car recognized) *fusion-sources*)) done (cdr recognized))
+          (let ((*fusion-self-outer* mine))
+            (funcall (first (gethash (car recognized) *fusion-sources*)) done (cdr recognized)))
           (expand-unknown form done t))))
 
   (defun expand-unknown (form done fast-paths)
@@ -191,7 +200,14 @@ same protocol.  Use only TAGBODY/GO-style control flow in NEXT-FORM."
                (cmp (if (plusp step) '< '>))
                (infinite (null end)))
           (fusion-defer nx `(if ,(if infinite
-                                     `(typep ,a 'fixnum)
+                                     ;; The start must be 2^50 steps away from the fixnum
+                                     ;; limit, so that I + STEP cannot overflow in practice
+                                     ;; (a check in the loop costs up to 2x).
+                                     (if (plusp step)
+                                         `(and (typep ,a 'fixnum)
+                                               (<= ,a ,(- most-positive-fixnum (* step (expt 2 50)))))
+                                         `(and (typep ,a 'fixnum)
+                                               (>= ,a ,(- most-negative-fixnum (* step (expt 2 50))))))
                                      `(and (typep ,a 'fixnum) (typep ,e 'fixnum)
                                            (typep (+ ,e ,step) 'fixnum)))
                                 nil
@@ -252,26 +268,33 @@ same protocol.  Use only TAGBODY/GO-style control flow in NEXT-FORM."
 ;;; Adapters
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (defun wrap-child (src done bindings decls make-next)
+  (defun wrap-child (src done bindings decls make-next &key (outer t))
     "Expand SRC, then return (values BINDINGS+child DECLS+child (MAKE-NEXT child-next)).
-BINDINGS and DECLS (argument forms before SRC) come first."
-    (multiple-value-bind (b d n) (fusion-expand src done)
+BINDINGS and DECLS (argument forms before SRC) come first.  OUTER is false for
+adapters that change state before pulling SRC (so SRC must not retry via the top)."
+    (multiple-value-bind (b d n)
+        (let ((*fusion-outer* (and outer *fusion-self-outer*))) (fusion-expand src done))
       (values (append bindings b) (append decls d) (funcall make-next n))))
 
   (defun retry-form (x retry pull test)
     "An expression that pulls into the variable X until TEST (which may (GO RETRY))
 lets the element through, and yields it."
-    `(let ((,x nil))
-       (tagbody ,retry
-          (setq ,x ,pull)
-          ,test)
-       ,x)))
+    (if (and *fusion-self-outer* *fusion-top*)
+        `(let ((,x ,pull))
+           ,(subst *fusion-top* retry test)
+           ,x)
+        `(let ((,x nil))
+           (tagbody ,retry
+              (setq ,x ,pull)
+              ,test)
+           ,x))))
 
 (define-fusion-source map (done f it &rest its)
   (multiple-value-bind (fb fd call) (fusion-fn-call f)
     (let ((bs fb) (ds fd) (ns '()))
       (dolist (s (cons it its))
-        (multiple-value-bind (b d n) (fusion-expand s done)
+        (multiple-value-bind (b d n)
+            (let ((*fusion-outer* (and (null its) *fusion-self-outer*))) (fusion-expand s done))
           (setf bs (append bs b) ds (append ds d))
           (push n ns)))
       (values bs ds (apply call (nreverse ns))))))
@@ -326,7 +349,8 @@ lets the element through, and yields it."
     (wrap-child it done `((,nv ,n)) nil
                 (lambda (child)
                   (fusion-defer c `(%count-arg ,nv 0 nil) '(and fixnum unsigned-byte))
-                  `(if (<= ,c 0) (go ,done) (progn (setq ,c (1- ,c)) ,child))))))
+                  `(if (<= ,c 0) (go ,done) (progn (setq ,c (1- ,c)) ,child)))
+                :outer nil)))
 
 (define-fusion-source skip (done n it)
   (let ((nv (gensym "N")) (c (gensym "C")))
@@ -420,7 +444,8 @@ and returns the form that runs the loop.  Returns NIL unless SRC is a fusable ch
     (let ((src (fusion-recognize src)))
       (when src
         (let ((done (gensym "DONE")) (top (gensym "TOP")))
-          (multiple-value-bind (b d n) (fusion-expand src done)
+          (multiple-value-bind (b d n)
+              (let ((*fusion-outer* t) (*fusion-top* top)) (fusion-expand src done))
             `(let* (,@pre ,@b ,@post ,@(reverse *fusion-inits*))
                (declare ,@decls ,@d ,@(reverse *fusion-init-decls*))
                ,(if *fusion-guards*
@@ -536,7 +561,7 @@ constant non-numbers do not make the compiler emit type-conflict warnings)."
                                              (go ,top))
                                            (setq ,acc (%sum-add (+ ,acc ,fa) ,x) ,fa 0)))
                                    ,slow
-                                     (let ((,x ,n)) (setq ,acc (%sum-add ,acc ,x)))
+                                     (let ((,x ,(subst slow top n))) (setq ,acc (%sum-add ,acc ,x)))
                                      (go ,slow)
                                    ,done)
                                   (+ ,acc ,fa))))))
@@ -669,7 +694,8 @@ constant non-numbers do not make the compiler emit type-conflict warnings)."
     (let ((*fusion-env* env) (*fusion-inits* nil) (*fusion-init-decls* nil)
           (*fusion-split* nil) (*fusion-guards* nil)
           (done (gensym "DONE")) (top (gensym "TOP")))
-      (multiple-value-bind (b d n) (fusion-expand iterable done)
+      (multiple-value-bind (b d n)
+          (let ((*fusion-outer* t) (*fusion-top* top)) (fusion-expand iterable done))
         (let ((decls '()) (forms body))
           (loop while (and (consp (car forms)) (eq (caar forms) 'declare))
                 do (push (pop forms) decls))

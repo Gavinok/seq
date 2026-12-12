@@ -175,12 +175,33 @@ The docstring of `define-fusion-source` and the `fusion-*` helpers cover sub-for
 
 ### Optional: `seq/conc`
 
-<!-- COORDINATOR: finish this subsection once src/conc.lisp lands (usage example, test command). -->
-
 `(asdf:load-system :seq/conc)` integrates with [`../conc`](../conc) (Go-style channels and
-fibers): channels become iterable (`iter` with a fast `fold`), are registered as a fusion
-source, and `send-all` sends every element of an iterable to a channel. Fused chains inside
-fibers park instead of blocking a thread. Run its tests with `./test.ros --conc`.
+fibers). It needs `conc.asd` to be findable by ASDF.
+
+- `(iter ch)` iterates over a channel. `next` is `recv`, and early exit leaves the
+  remaining values receivable.
+- `(from-chan ch)` is the same, but it is also a **fusion source**: in a fused chain `recv` is inlined
+  into the loop.
+- `(send-all iterable ch &key close)` sends every element, optionally closing the channel afterwards.
+- Inside fibers (`conc:spawn-fiber`, `fiber-lambda`, `defgo`) the CPS transformer doesn't run
+  compiler macros, so `seq/conc` registers `conc:define-cps-macro`s for every fused consumer,
+  `do-iter` and `send-all`. A fused chain over `from-chan` therefore **parks the fiber** on
+  `recv`/`send` instead of blocking its OS thread.
+
+```lisp
+(let ((nums (conc:make-channel 64))
+      (result (conc:make-channel 1)))
+  (conc:spawn-fiber (it:send-all (it:range 1 101) nums :close t))
+  (conc:spawn-fiber
+    (conc:send result (it:sum (it:map (lambda (x) (* x x))
+                                      (it:filter #'evenp (it:from-chan nums))))))
+  (conc:recv result))                                   ; => 171700
+```
+
+Pass `(from-chan ch)` rather than a bare channel inside fibers. A bare channel goes through
+`(iter ch)`, which gives correct results but blocks the thread while waiting. Literal lambdas
+in a fiber must not contain yield points (a conc restriction). The channel itself costs
+roughly 300–400 ns per message, so the iterator layer adds little on top. Run the tests with `./test.ros --conc`.
 
 ## How it works: three tiers
 
@@ -206,20 +227,25 @@ fixnum loop; MB = bytes consed when over 1 MB):
 
 | approach | W1 pipeline | W2 vector | W3 find ∞ | W4 zip ∞ | W5 take ∞ |
 |---|---|---|---|---|---|
-| hand loop | 9.6ms 1.0x | 14.1ms 1.0x | 4.7ms 1.0x | 8.4ms 1.0x | 10.8ms 1.0x |
-| seq fused | 37.9ms 3.9x | 11.0ms 0.8x | 7.2ms 1.5x | 92.7ms 11.0x | 33.9ms 3.1x |
-| seq dynamic | 89.6ms 9.3x | 104.0ms 7.4x | 93.2ms 19.7x | 441.8ms 52.7x 305MB | 119.3ms 11.0x |
-| cl: on iterators | 110.3ms 11.5x | 133.7ms 9.5x | 121.3ms 25.6x | 516.0ms 61.5x 305MB | 149.2ms 13.8x |
+| hand loop | 8.6ms 1.0x | 10.0ms 1.0x | 4.9ms 1.0x | 7.3ms 1.0x | 8.9ms 1.0x |
+| seq fused | 10.0ms 1.2x | 11.7ms 1.2x | 6.9ms 1.4x | 27.2ms 3.7x | 12.2ms 1.4x |
+| seq dynamic | 76.7ms 8.9x | 87.6ms 8.8x | 82.1ms 16.7x | 257.0ms 35.0x | 98.3ms 11.0x |
+| cl: on iterators | 84.1ms 9.7x | 97.6ms 9.8x | 89.4ms 18.2x | 287.0ms 39.1x | 107.6ms 12.0x |
 
 Workloads: W1 `range | filter even | map 3x | sum`; W2 `vector | map 1+ | filter (mod 3)=0 | sum`;
 W3 `range ∞ | filter | map | find`; W4 `map + (range N) (range ∞ | filter | map)` (a zip with an
 infinite source); W5 `range ∞ | filter | map | take N/2 | sum`. Numbers vary by machine and
 change as the fusion code is tuned; rerun the benchmark for current ones.
 
-The fused tier is within a small factor of hand loops where the whole chain fuses
-(W2 is even faster than the hand loop thanks to its loop shape). Multi-source lock-step
-(W4) is the weakest case. The dynamic tier is roughly 7–20× a hand loop but never needs
-the compiler to see the chain.
+When the whole chain fuses, the fused tier runs at 1.2–1.4× a hand loop and allocates nothing.
+W4 is the weakest case: its hand loop skips the filter algebraically, while the fused loop
+still runs two ranges, the filter and overflow-checked addition. The dynamic tier is about
+9–17× a hand loop (35× for lock-step zip) and works without the compiler seeing the chain.
+The `cl:` tier costs about 1.1× the dynamic tier.
+
+With `seq/conc`, channel cost dominates (about 300–400 ns per message), so a fused chain over
+`from-chan` runs at the same speed as a hand-written `do-channel` loop, and allocates about
+5 MB per million messages inside a fiber.
 
 ## `cl:` interop support matrix
 
@@ -279,6 +305,10 @@ iterator drained (don't reuse it afterwards); `equal`/`equalp` compare iterators
   item + `:test`.
 - Fusion needs the chain to be literal at the consumer call site. Binding a chain to a
   variable first gives the (still correct, slower) dynamic tier.
+- A fused infinite `range` uses a fixnum counter when its start is at least 2^50 steps from
+  the fixnum limit. Starts closer to the limit use the generic path, so results match
+  the unfused version. A fixnum-path loop would need about 10^15 iterations to overflow; if
+  it ever does, it signals a type error at default safety.
 
 ## Tests and benchmarks
 
