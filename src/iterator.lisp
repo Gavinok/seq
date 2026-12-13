@@ -57,13 +57,6 @@ of them is."
   "True when X is an ITERATOR."
   (typep x 'iterator))
 
-(define-condition empty-iterator-error (error)
-  ((operation :initarg :operation :reader empty-iterator-error-operation))
-  (:report (lambda (c s)
-             (format s "~S called on an empty iterator."
-                     (empty-iterator-error-operation c))))
-  (:documentation "Signalled by operations that need at least one element."))
-
 (define-condition single-pass-error (error)
   ((iterator :initarg :iterator :reader single-pass-error-iterator))
   (:report (lambda (c s)

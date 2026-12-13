@@ -73,8 +73,9 @@ COERCE).  Vectors are preallocated when the size hint is exact."
     acc))
 
 (defun size (it)
-  "Number of elements of IT.  Consumes the iterator (CL:LENGTH is not usable on
-an iterator without an exact size hint)."
+  "Number of elements of IT, counted by one traversal (a cursor counts what is
+left and is consumed).  Unlike CL:LENGTH, works on any iterable and never uses
+the size hint."
   (let ((c 0) (src (iter it)))
     (declare (fixnum c))
     (%do-fold (x src) (declare (ignore x)) (incf c))
@@ -181,6 +182,15 @@ BOTH is true when :TEST and :TEST-NOT were both supplied."
 
 (defun %pred-matcher (pred negate)
   (if negate (negate pred) (ensure-fn pred)))
+
+(defun %keyed (match key)
+  "MATCH applied to (KEY x), or MATCH itself when KEY is NIL."
+  (declare (function match))
+  (if key
+      (let ((key (ensure-fn key)))
+        (declare (function key))
+        (lambda (x) (funcall match (funcall key x))))
+      match))
 
 (defun %find-core (match key seq start end from-end)
   (declare (function match))
@@ -301,7 +311,7 @@ the range into a vector, which takes O(n) memory."
 
 (defun map (result-type f seq &rest seqs)
   "Like CL:MAP, but the sequences may be any iterables.  RESULT-TYPE NIL calls F
-for effect and returns NIL; SEQ:ITERATOR returns a lazy iterator (see MAPPING);
+for effect and returns NIL; SEQ:ITERATOR returns a lazy iterator (see FMAP);
 any other type is built eagerly by COLLECT (LIST, VECTOR, SIMPLE-VECTOR, STRING or
 a sequence type specifier).  Stops at the shortest input."
   (declare (notinline for-each collect))

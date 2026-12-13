@@ -11,7 +11,7 @@
    #:iterator #:iteratorp #:make-iterator #:size-hint #:iter
    #:open-next #:open-fold
    #:cursor #:cursorp #:next #:peek
-   #:empty-iterator-error #:single-pass-error #:single-pass-error-iterator
+   #:single-pass-error #:single-pass-error-iterator
    ;; sources
    #:range #:repeat #:iterate #:unfold #:from-fn #:once #:empty
    #:lines #:chars

@@ -414,7 +414,7 @@ lets the element through, and yields it."
                       ,out)
                    ,x)))))
 
-;;; (map 'seq:iterator f ...) is MAPPING; any other result type is a runtime value.
+;;; (map 'seq:iterator f ...) is FMAP; any other result type is a runtime value.
 
 (define-fusion-source map (done result-type f it &rest its)
   (if (and (consp result-type) (eq (car result-type) 'quote) (eq (second result-type) 'iterator)
@@ -469,10 +469,15 @@ lets the element through, and yields it."
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defmacro define-fusion-consumer (name lambda-list &body body)
-    `(eval-when (:compile-toplevel :load-toplevel :execute)
-       (setf (gethash ',name *fusion-consumers*)
-             (list (lambda ,lambda-list ,@body)
-                   ,@(multiple-value-list (lambda-list-arity lambda-list))))))
+    "Register the fused expansion of consumer NAME and the compiler macro that uses it."
+    `(progn
+       (eval-when (:compile-toplevel :load-toplevel :execute)
+         (setf (gethash ',name *fusion-consumers*)
+               (list (lambda ,lambda-list ,@body)
+                     ,@(multiple-value-list (lambda-list-arity lambda-list)))))
+       (define-compiler-macro ,name (&whole form &rest args &environment env)
+         (declare (ignore args))
+         (or (fusion-expand-consumer form env) form))))
 
   (defun fusion-expand-consumer (form &optional env)
     "Fuse the consumer call FORM, e.g. (sum (map f (range n))), into a single loop.
@@ -766,7 +771,7 @@ Returns NIL (decline) for keywords that cannot be fused."
   (def position-if-not :position :if-not)
   (def count :count :item) (def count-if :count :if) (def count-if-not :count :if-not))
 
-;;; (map 'list f xs ...) is a COLLECT over MAPPING.
+;;; (map 'list f xs ...) is a COLLECT over FMAP.
 (define-fusion-consumer map (type f seq &rest seqs)
   (let ((ty (cond ((null type) :nil)
                   ((and (consp type) (eq (car type) 'quote) (null (cddr type))
@@ -842,17 +847,6 @@ Returns NIL (decline) for keywords that cannot be fused."
                                        (setq ,c (1- ,c)))
                                      (go ,top) ,done)
                                   (values ,res ,found))))))
-
-(macrolet ((define-compiler-macros (&rest names)
-             `(progn
-                ,@(mapcar (lambda (name)
-                            `(define-compiler-macro ,name (&whole form &rest args &environment env)
-                               (declare (ignore args))
-                               (or (fusion-expand-consumer form env) form)))
-                          names))))
-  (define-compiler-macros fold reduce for-each collect sum product size
-    find find-if find-if-not position position-if position-if-not
-    count count-if count-if-not any all minimum maximum last-elt nth map))
 
 ;;; do-iter and ->>
 

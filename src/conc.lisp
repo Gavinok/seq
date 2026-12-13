@@ -75,17 +75,14 @@ to decline and treat FORM as a plain call."
              (when ,cl (conc:close-channel ,ch))
              ,ch)))))
 
-(macrolet ((define-cps-consumers (&rest names)
+(macrolet ((define-cps-consumers ()
              `(progn
-                ,@(mapcar (lambda (name)
-                            `(conc:define-cps-macro ,name
-                                 (&whole form &rest args &environment env)
-                               (declare (ignore args))
-                               (cps-fused-consumer form env)))
-                          names))))
-  (define-cps-consumers fold reduce for-each collect sum product size
-    find find-if find-if-not position position-if position-if-not
-    count count-if count-if-not any all minimum maximum last-elt nth map))
+                ,@(loop for name being the hash-keys of *fusion-consumers*
+                        collect `(conc:define-cps-macro ,name
+                                     (&whole form &rest args &environment env)
+                                   (declare (ignore args))
+                                   (cps-fused-consumer form env))))))
+  (define-cps-consumers))
 
 (conc:define-cps-macro do-iter ((var iterable &optional result) &body body &environment env)
   (fusion-expand-do-iter var iterable body result env))

@@ -92,27 +92,12 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
 (defun vector-of (it &optional start end)
   (collect-simple-vector (window it start end)))
 
-(defun keyed (pred key)
-  "PRED applied to (KEY x)."
-  (declare (function pred))
-  (if key
-      (let ((key (ensure-fn key)))
-        (declare (function key))
-        (lambda (x) (funcall pred (funcall key x))))
-      pred))
-
 (defun item-test (test test-not)
   (cond ((and test test-not) (%both-tests-error))
         (test-not (let ((tn (ensure-fn test-not)))
                     (lambda (a b) (not (funcall tn a b)))))
         (test (ensure-fn test))
         (t #'eql)))
-
-(defun item-pred (item test test-not key)
-  "The predicate matching elements against ITEM like the TEST / TEST-NOT / KEY keywords."
-  (let ((test (item-test test test-not)))
-    (declare (function test))
-    (keyed (lambda (x) (funcall test item x)) key)))
 
 ;;; The sb-sequence iteration protocol.  Its state is (cursor start end): a
 ;;; seq:CURSOR over the window (pulled lazily, so a consumer that stops early never
@@ -167,85 +152,31 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
               (lambda (seq st) (declare (ignore seq)) (pstate-index st))
               #'pstate-copy)))
 
-;;; Fold-based consumers
+;;; Consumers: the same cores as the SEQ: functions.  SBCL passes every keyword
+;;; (NIL when not given), so :TEST and :TEST-NOT clash here only when both are non-NIL.
 
-(defmethod sequence:reduce (function (it iterator) &key from-end start end
-                                                      (initial-value nil iv-p) key)
-  (if from-end
-      (let ((v (vector-of it start end)))
-        (if iv-p
-            (cl:reduce function v :from-end t :initial-value initial-value :key key)
-            (cl:reduce function v :from-end t :key key)))
-      (let ((src (window it start end))
-            (f (ensure-fn function))
-            (key (%fn-or-nil key)))
-        (declare (function f))
-        (flet ((run (acc)
-                 (if key
-                     (let ((key key))
-                       (declare (function key))
-                       (%do-fold (x src) (setf acc (funcall f acc (funcall key x)))))
-                     (%do-fold (x src) (setf acc (funcall f acc x))))
-                 acc))
-          (if iv-p
-              (run initial-value)
-              (let ((acc nil) (found nil))
-                (%do-fold (x src)
-                  (let ((y (if key (funcall (the function key) x) x)))
-                    (if found
-                        (setf acc (funcall f acc y))
-                        (setf acc y found t))))
-                (if found acc (funcall f))))))))
+(defmethod sequence:reduce (function (it iterator) &rest keys &key start &allow-other-keys)
+  (apply #'reduce function it :start (or start 0) keys))
 
-(defun find-core (it pred start end from-end)
-  "(values element index found-p) of the first (last when FROM-END) match of PRED."
-  (declare (function pred))
-  (if from-end
-      (let* ((v (vector-of it start end))
-             (i (cl:position-if pred v :from-end t)))
-        (if i
-            (values (svref v i) (+ i (or start 0)) t)
-            (values nil nil nil)))
-      (let ((src (window it start end)) (i (or start 0)))
-        (declare (fixnum i))
-        (block found
-          (%do-fold (x src)
-            (when (funcall pred x) (return-from found (values x i t)))
-            (incf i))
-          (values nil nil nil)))))
-
-(defun count-core (it pred start end)
-  (declare (function pred))
-  (let ((src (window it start end)) (n 0))
-    (declare (fixnum n))
-    (%do-fold (x src) (when (funcall pred x) (incf n)))
-    n))
-
-(macrolet ((def (name lead pred-form result &key item)
+(macrolet ((def (name lead matcher result &key item)
              `(defmethod ,(intern (string name) '#:org.shirakumo.trivial-extensible-sequences)
-                  (,@lead (it iterator) &key from-end start end ,@(if item '(test test-not key) '(key)))
+                  (,@lead (it iterator) &key from-end start end
+                                           ,@(if item '(test test-not key) '(key)))
                 (declare (ignorable from-end))
-                (let ((pred ,pred-form))
-                  (declare (function pred))
+                (let ((match ,matcher) (start (or start 0)))
                   ,result))))
-  (def find (item) (item-pred item test test-not key)
-    (values (find-core it pred start end from-end)) :item t)
-  (def find-if (p) (keyed (ensure-fn p) key)
-    (values (find-core it pred start end from-end)))
-  (def find-if-not (p) (keyed (negate p) key)
-    (values (find-core it pred start end from-end)))
-  (def position (item) (item-pred item test test-not key)
-    (nth-value 1 (find-core it pred start end from-end)) :item t)
-  (def position-if (p) (keyed (ensure-fn p) key)
-    (nth-value 1 (find-core it pred start end from-end)))
-  (def position-if-not (p) (keyed (negate p) key)
-    (nth-value 1 (find-core it pred start end from-end)))
-  (def count (item) (item-pred item test test-not key)
-    (count-core it pred start end) :item t)
-  (def count-if (p) (keyed (ensure-fn p) key)
-    (count-core it pred start end))
-  (def count-if-not (p) (keyed (negate p) key)
-    (count-core it pred start end)))
+  (def find (item) (%item-matcher item test test-not)
+    (values (%find-core match key it start end from-end)) :item t)
+  (def find-if (p) (%pred-matcher p nil) (values (%find-core match key it start end from-end)))
+  (def find-if-not (p) (%pred-matcher p t) (values (%find-core match key it start end from-end)))
+  (def position (item) (%item-matcher item test test-not)
+    (nth-value 2 (%find-core match key it start end from-end)) :item t)
+  (def position-if (p) (%pred-matcher p nil) (nth-value 2 (%find-core match key it start end from-end)))
+  (def position-if-not (p) (%pred-matcher p t) (nth-value 2 (%find-core match key it start end from-end)))
+  (def count (item) (%item-matcher item test test-not)
+    (%count-core match key it start end) :item t)
+  (def count-if (p) (%pred-matcher p nil) (%count-core match key it start end))
+  (def count-if-not (p) (%pred-matcher p t) (%count-core match key it start end)))
 
 ;;; Lazy edits: remove, delete, substitute
 
@@ -320,9 +251,9 @@ tested value is the last of it and, for substitutions, NEW is the first."
                                    ,@(if item '(test test-not key) '(key)))
                   (edit it
                         ,(ecase kind
-                           (:item `(item-pred ,tested test test-not key))
-                           (:if `(keyed (ensure-fn ,tested) key))
-                           (:ifnot `(keyed (negate ,tested) key)))
+                           (:item `(%keyed (%item-matcher ,tested test test-not) key))
+                           (:if `(%keyed (%pred-matcher ,tested nil) key))
+                           (:ifnot `(%keyed (%pred-matcher ,tested t) key)))
                         from-end count ,new ,removep start end
                         (lambda (v)
                           (apply #',clname ,@lead v :start (or start 0) :end end :count count :from-end t
