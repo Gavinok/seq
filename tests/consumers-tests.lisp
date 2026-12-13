@@ -115,9 +115,6 @@
     (is (= 0 (it:sum c)))
     (is (exhausted-p c))))
 
-(defun single-pass-source (n)
-  (it:from-fn (let ((i 0)) (lambda () (if (< i n) (values (prog1 i (incf i)) t) (values nil nil))))))
-
 (test consumers-are-re-iterable
   ;; every consumer on a re-iterable iterator gives the same answer twice
   (let ((it (it:fmap #'1+ (it:range 6)))
@@ -164,11 +161,11 @@
                    #'it:last-elt
                    (lambda (x) (it:nth 1 x))
                    (lambda (x) (it:partition #'evenp x))))
-    (let ((s (single-pass-source 5)))
+    (let ((s (sp-range 5)))
       (funcall f s)
       (signals it:single-pass-error (funcall f s))))
   ;; also through an adapter
-  (let ((s (it:fmap #'1+ (single-pass-source 3))))
+  (let ((s (it:fmap #'1+ (sp-range 3))))
     (is (equal '(1 2 3) (it:collect s)))
     (signals it:single-pass-error (it:collect s))
     (signals it:single-pass-error (it:sum s))))

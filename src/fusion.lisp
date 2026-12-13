@@ -34,7 +34,6 @@ call's arguments and returns the fused expansion or NIL.")
     "True when the consumer builds its loop twice (see FUSE-LOOP): sources may then
 emit a (%FZ-CHOICE fast slow) next-form and register a guard in *FUSION-GUARDS*.")
   (defvar *fusion-guards* nil "Forms that are true when the fast version of the loop is usable.")
-  (defvar %fz-choice '%fz-choice)
   (defvar *fusion-top* nil "The consumer loop's top tag, for retries (see RETRY-FORM).")
   (defvar *fusion-outer* nil
     "True while expanding a node whose pull is the first thing the consumer's loop
@@ -82,24 +81,24 @@ runtime NIL means \"identity\" and CALLER must be given exactly one variable."
           do (multiple-value-bind (expansion expanded) (macroexpand-1 f *fusion-env*)
                (unless expanded (return))
                (setf f expansion)))
-    (cond ((and nullable (null f))
-           (values nil nil (lambda (a) a)))
-          ((and (consp f) (eq (car f) 'lambda))
-           (values nil nil (lambda (&rest args) `(,f ,@args))))
-          ((and (consp f) (eq (car f) 'function) (consp (cdr f)) (null (cddr f))
-                (consp (second f)) (eq (car (second f)) 'lambda))
-           (values nil nil (lambda (&rest args) `(,(second f) ,@args))))
-          ((and (consp f) (eq (car f) 'function) (consp (cdr f)) (null (cddr f))
-                (symbolp (second f)) (second f))
-           (values nil nil (lambda (&rest args) `(,(second f) ,@args))))
-          (nullable
-           (let ((v (gensym "FN")))
-             (values `((,v (%fn-or-nil ,f))) `((type (or null function) ,v))
-                     (lambda (a) `(if ,v (funcall ,v ,a) ,a)))))
-          (t
-           (let ((v (gensym "FN")))
-             (values `((,v (ensure-fn ,f))) `((type function ,v))
-                     (lambda (&rest args) `(funcall ,v ,@args)))))))
+    (let ((callee (cond ((and (consp f) (eq (car f) 'lambda)) f)
+                        ((and (consp f) (eq (car f) 'function) (consp (cdr f)) (null (cddr f))
+                              (second f)
+                              (or (symbolp (second f))
+                                  (and (consp (second f)) (eq (car (second f)) 'lambda))))
+                         (second f)))))
+      (cond ((and nullable (null f))
+             (values nil nil (lambda (a) a)))
+            (callee
+             (values nil nil (lambda (&rest args) `(,callee ,@args))))
+            (nullable
+             (let ((v (gensym "FN")))
+               (values `((,v (%fn-or-nil ,f))) `((type (or null function) ,v))
+                       (lambda (a) `(if ,v (funcall ,v ,a) ,a)))))
+            (t
+             (let ((v (gensym "FN")))
+               (values `((,v (ensure-fn ,f))) `((type function ,v))
+                       (lambda (&rest args) `(funcall ,v ,@args))))))))
 
   (defun fusion-recognize (form)
     "FORM, macroexpanded until its operator is a registered fusion source, or NIL."
@@ -147,9 +146,7 @@ walked in place; everything else is pulled through (OPEN-NEXT (ITER FORM))."
                              (,nx ,(pull))
                              (t (go ,done))))))))))
 
-(declaim (inline %fn-or-nil %count-arg))
-(defun %fn-or-nil (f) (and f (ensure-fn f)))
-
+(declaim (inline %count-arg))
 (defun %count-arg (n lower nil-ok)
   "Check that N is an integer >= LOWER (or NIL when NIL-OK, meaning no limit) and
 clamp it to a fixnum, so that counters can be declared fixnum."
@@ -760,16 +757,13 @@ Returns NIL (decline) for keywords that cannot be fused."
                                                          `(and ,found ,(if ss `(+ ,res ,ss) res))))
                                    (:count (loop-form n top done `(setq ,res (1+ ,res)) res))))))))))))
 
-(define-fusion-consumer find (item seq &rest keys) (fuse-search :find :item item seq keys))
-(define-fusion-consumer find-if (pred seq &rest keys) (fuse-search :find :if pred seq keys))
-(define-fusion-consumer find-if-not (pred seq &rest keys) (fuse-search :find :if-not pred seq keys))
-(define-fusion-consumer position (item seq &rest keys) (fuse-search :position :item item seq keys))
-(define-fusion-consumer position-if (pred seq &rest keys) (fuse-search :position :if pred seq keys))
-(define-fusion-consumer position-if-not (pred seq &rest keys)
-  (fuse-search :position :if-not pred seq keys))
-(define-fusion-consumer count (item seq &rest keys) (fuse-search :count :item item seq keys))
-(define-fusion-consumer count-if (pred seq &rest keys) (fuse-search :count :if pred seq keys))
-(define-fusion-consumer count-if-not (pred seq &rest keys) (fuse-search :count :if-not pred seq keys))
+(macrolet ((def (name kind sense)
+             `(define-fusion-consumer ,name (head seq &rest keys)
+                (fuse-search ,kind ,sense head seq keys))))
+  (def find :find :item) (def find-if :find :if) (def find-if-not :find :if-not)
+  (def position :position :item) (def position-if :position :if)
+  (def position-if-not :position :if-not)
+  (def count :count :item) (def count-if :count :if) (def count-if-not :count :if-not))
 
 ;;; (map 'list f xs ...) is a COLLECT over MAPPING.
 (define-fusion-consumer map (type f seq &rest seqs)

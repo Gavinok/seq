@@ -10,9 +10,6 @@
 ;;; is only compared when CL does not signal.  The same calls on (ITER list)
 ;;; must give CL's primary value whenever CL does not signal.
 
-(declaim (notinline opaque))
-(defun opaque (x) x)
-
 (defparameter *samples*
   '(() (#\a) (#\b #\a) (#\a #\b #\c #\a #\b) (#\a #\b #\c #\a #\b #\c #\a #\b))
   "Contents of the sequences the cases are run on.")

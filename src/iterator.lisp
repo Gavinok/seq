@@ -1,41 +1,27 @@
 ;;;; Core types and protocol: re-iterable ITERATORs and stateful CURSORs.
 ;;;;
-;;;; An ITERATOR is an immutable, lazy *value* (a recipe), like a C# IEnumerable or
-;;;; a Kotlin Sequence.  It holds no traversal state.  Every traversal OPENS it,
-;;;; which builds fresh state and returns either side of the protocol:
-;;;;
+;;;; An ITERATOR is an immutable, lazy recipe holding no traversal state.  Each
+;;;; traversal OPENS it, building fresh state and returning either side of the
+;;;; protocol:
 ;;;;   (open-next it) -> NEXT thunk: () -> (values element t), or (values nil nil)  [pull]
-;;;;   (open-fold it) -> FOLD function: (k) -> calls K on each element, returns     [push]
-;;;;
-;;;; MAKE-ITERATOR takes OPENERS: functions of no arguments, called once per
-;;;; traversal, that create the traversal state and return the NEXT thunk (the
-;;;; :next opener) or the FOLD function (the optional :fold opener).  Only the side
-;;;; a consumer asks for is built, so re-iterability costs nothing at runtime.
-;;;; Parameters (the source iterable, F, N, ...) are captured outside the openers;
-;;;; per-traversal state (counters, positions, buffers) is created inside them.
-;;;;
-;;;; A CURSOR is one open traversal with an identity: NEXT and PEEK step through
-;;;; it, and using it as an iterable (ITER, any adapter or consumer) continues from
-;;;; where it is.  That is the only place iteration state is shared.
+;;;;   (open-fold it) -> FOLD function: (k) -> calls K on each element              [push]
+;;;; MAKE-ITERATOR takes openers (called once per traversal) for each side; only
+;;;; the side a consumer asks for is built.  Parameters are captured outside the
+;;;; openers, per-traversal state inside them.  A CURSOR is one open traversal
+;;;; with an identity (see below).  See docs/PLAN.md.
 ;;;;
 ;;;; Invariants every source and adapter must keep:
-;;;;  * Opening never computes elements; elements are computed only on demand.
-;;;;  * Two traversals of one iterator are independent and yield the same
-;;;;    elements, unless the iterator is SINGLE-PASS (it reads external state:
-;;;;    a stream, a channel, a user thunk).  A single-pass iterator may be opened
-;;;;    once; opening it again signals SINGLE-PASS-ERROR.  Adapters over a
-;;;;    single-pass source are single-pass automatically, because their openers
-;;;;    open the source.
-;;;;  * A NEXT thunk, once exhausted, keeps returning (values nil nil).
-;;;;  * A FOLD function advances its state past an element BEFORE calling K with
-;;;;    it, so a non-local exit out of K (the only way to stop a fold early)
-;;;;    consumes exactly the delivered elements.  This matters for sources whose
-;;;;    state outlives the traversal: cursors and single-pass sources.
-;;;;  * SIZE-HINT, when present, is a function of no arguments returning
-;;;;    (values lower upper-or-nil) bounds on the number of elements a full
-;;;;    traversal yields.  lower = upper means exact.  It must not open the
-;;;;    iterator or compute elements.  A cursor's hint is that of its iterator
-;;;;    minus the elements already taken.
+;;;;  * Opening never computes elements.
+;;;;  * Traversals are independent and yield the same elements, unless the
+;;;;    iterator is SINGLE-PASS (reads a stream, channel or thunk): it may be
+;;;;    opened once, then signals SINGLE-PASS-ERROR.  Adapters inherit this from
+;;;;    their sources.
+;;;;  * An exhausted NEXT thunk keeps returning (values nil nil).
+;;;;  * A FOLD function advances its state past an element BEFORE calling K, so a
+;;;;    non-local exit out of K consumes exactly the delivered elements.
+;;;;  * SIZE-HINT is a function of no arguments returning (values lower
+;;;;    upper-or-nil); lower = upper means exact.  It must not open the iterator.
+;;;;    A cursor's hint is its iterator's minus the elements already taken.
 (in-package #:seq)
 
 (defclass iterator (sequence standard-object)
@@ -257,3 +243,13 @@ one, so (SUM C) after (NEXT C) sums the rest."
 (defun ensure-fn (f)
   "Coerce a function designator F to a FUNCTION."
   (if (functionp f) f (coerce f 'function)))
+
+(declaim (inline %fn-or-nil))
+(defun %fn-or-nil (f)
+  (and f (ensure-fn f)))
+
+(defun negate (pred)
+  "A function true exactly when the function designator PRED is false."
+  (let ((pred (ensure-fn pred)))
+    (declare (function pred))
+    (lambda (x) (not (funcall pred x)))))

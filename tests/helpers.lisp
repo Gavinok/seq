@@ -94,9 +94,22 @@ Useful to prove laziness: (counting (n) (it:take 2 (it:fmap (lambda (x) (funcall
          ,@body)
        ,c)))
 
-(declaim (notinline sink))
-(defun sink (x) x)
+(declaim (notinline opaque))
+(defun opaque (x) x)
 
 (defmacro signals* (condition form)
   "SIGNALS, with FORM's value used so the compiler cannot flush a pure CL call."
-  `(signals ,condition (sink ,form)))
+  `(signals ,condition (opaque ,form)))
+
+(defun sp (list)
+  "A fresh single-pass iterator over LIST."
+  (let ((l list))
+    (it:from-fn (lambda () (if l (values (pop l) t) (values nil nil))))))
+
+(defun sp-range (n)
+  "A fresh single-pass iterator 0, 1, ... N-1."
+  (sp (loop for i below n collect i)))
+
+(defun sp-nat ()
+  "A fresh infinite single-pass iterator 0, 1, 2, ..."
+  (let ((i -1)) (it:from-fn (lambda () (values (incf i) t)))))

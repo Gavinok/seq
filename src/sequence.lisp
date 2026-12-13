@@ -1,15 +1,11 @@
-;;;; cl: integration: SEQ:ITERATOR is a CL:SEQUENCE.  Methods on the sb-sequence
-;;;; generics (trivial-extensible-sequences, nickname SEQUENCE:) make the standard
-;;;; sequence functions work on iterators.  See docs/PLAN.md.
-;;;;
-;;;; Iterators are re-iterable values, so every operation here runs its own
-;;;; traversal(s) and leaves the iterator unchanged; a single-pass iterator
-;;;; (see SINGLE-PASS-ERROR) supports one such operation.  LENGTH uses an exact
-;;;; size hint, else counts a traversal (an error for single-pass, which would be
-;;;; consumed).  Functions that return a sequence return a lazy ITERATOR over the
-;;;; source, which is itself re-iterable.  Keywords that need the whole sequence
-;;;; (:from-end, searches) collect the elements into a vector first.
+;;;; CL integration: SEQ:ITERATOR is a CL:SEQUENCE.  Methods on the sb-sequence
+;;;; generics (nickname SEQUENCE:) make the standard sequence functions work on
+;;;; iterators.  Every operation runs its own traversal and leaves the iterator
+;;;; unchanged (a single-pass iterator supports one).  Sequence-returning
+;;;; functions return lazy iterators; keywords needing the whole sequence
+;;;; (:from-end, searches) collect into a vector first.  See docs/PLAN.md.
 (in-package #:seq)
+;; speed 1 on purpose: nothing here is a hot path.
 (declaim (optimize (speed 1) (safety 1) (debug 1))
          (sb-ext:muffle-conditions sb-ext:compiler-note))
 
@@ -96,9 +92,6 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
 (defun vector-of (it &optional start end)
   (collect-simple-vector (window it start end)))
 
-(defun designator-fn (f)
-  (and f (ensure-fn f)))
-
 (defun keyed (pred key)
   "PRED applied to (KEY x)."
   (declare (function pred))
@@ -108,19 +101,17 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
         (lambda (x) (funcall pred (funcall key x))))
       pred))
 
+(defun item-test (test test-not)
+  (cond (test-not (let ((tn (ensure-fn test-not)))
+                    (lambda (a b) (not (funcall tn a b)))))
+        (test (ensure-fn test))
+        (t #'eql)))
+
 (defun item-pred (item test test-not key)
   "The predicate matching elements against ITEM like the TEST / TEST-NOT / KEY keywords."
-  (let ((test (cond (test-not (let ((tn (ensure-fn test-not)))
-                                (lambda (a b) (not (funcall tn a b)))))
-                    (test (ensure-fn test))
-                    (t #'eql))))
+  (let ((test (item-test test test-not)))
     (declare (function test))
     (keyed (lambda (x) (funcall test item x)) key)))
-
-(defun negate (pred)
-  (let ((pred (ensure-fn pred)))
-    (declare (function pred))
-    (lambda (x) (not (funcall pred x)))))
 
 ;;; The sb-sequence iteration protocol.  Its state is (cursor start end): a
 ;;; seq:CURSOR over the window (pulled lazily, so a consumer that stops early never
@@ -186,7 +177,7 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
             (cl:reduce function v :from-end t :key key)))
       (let ((src (window it start end))
             (f (ensure-fn function))
-            (key (designator-fn key)))
+            (key (%fn-or-nil key)))
         (declare (function f))
         (flet ((run (acc)
                  (if key
@@ -355,14 +346,16 @@ tested value is the last of it and, for substitutions, NEW is the first."
 
 ;;; Collecting operations
 
-(defmethod sequence:sort ((it iterator) predicate &key key)
-  (iter (cl:sort (vector-of it) predicate :key key)))
-(defmethod sequence:stable-sort ((it iterator) predicate &key key)
-  (iter (cl:stable-sort (vector-of it) predicate :key key)))
-(defmethod sequence:reverse ((it iterator))
-  (iter (cl:nreverse (vector-of it))))
-(defmethod sequence:nreverse ((it iterator))
-  (iter (cl:nreverse (vector-of it))))
+(macrolet ((def-sort (name)
+             `(defmethod ,(intern (string name) '#:org.shirakumo.trivial-extensible-sequences)
+                  ((it iterator) predicate &key key)
+                (iter (,(intern (string name) :cl) (vector-of it) predicate :key key))))
+           (def-reverse (name)
+             `(defmethod ,(intern (string name) '#:org.shirakumo.trivial-extensible-sequences)
+                  ((it iterator))
+                (iter (cl:nreverse (vector-of it))))))
+  (def-sort sort) (def-sort stable-sort)
+  (def-reverse reverse) (def-reverse nreverse))
 
 (defmethod sequence:copy-seq ((it iterator))
   "A re-iterable snapshot: the elements are computed once, into a vector."
@@ -385,7 +378,7 @@ tested value is the last of it and, for substitutions, NEW is the first."
 (defmethod sequence:merge ((proto iterator) sequence1 sequence2 predicate &key key)
   (let ((a (iter sequence1)) (b (iter sequence2))
         (p (ensure-fn predicate))
-        (key (designator-fn key)))
+        (key (%fn-or-nil key)))
     (declare (function p))
     (flet ((k (x) (if key (funcall (the function key) x) x)))
       (make-iterator
@@ -421,7 +414,7 @@ tested value is the last of it and, for substitutions, NEW is the first."
         (let ((a (open-next (window (iter s1) start1 end1)))
               (b (open-next (window (iter s2) start2 end2)))
               (test (item-test test test-not))
-              (key (designator-fn key))
+              (key (%fn-or-nil key))
               (i 0))
           (declare (function a b test) (fixnum i))
           (loop
@@ -433,12 +426,6 @@ tested value is the last of it and, for substitutions, NEW is the first."
                                      (if key (funcall (the function key) y) y)))
                        (return (+ start1 i))))
                 (incf i))))))))
-
-(defun item-test (test test-not)
-  (cond (test-not (let ((tn (ensure-fn test-not)))
-                    (lambda (a b) (not (funcall tn a b)))))
-        (test (ensure-fn test))
-        (t #'eql)))
 
 (macrolet ((def (&rest specializers)
              `(progn
@@ -452,7 +439,8 @@ tested value is the last of it and, for substitutions, NEW is the first."
   (def (sequence1 sequence) (sequence2 iterator))
   (def (sequence1 iterator) (sequence2 iterator)))
 
-(defmethod sequence:remove-duplicates ((it iterator) &rest keys &key &allow-other-keys)
-  (iter (apply #'cl:remove-duplicates (vector-of it) keys)))
-(defmethod sequence:delete-duplicates ((it iterator) &rest keys &key &allow-other-keys)
-  (iter (apply #'cl:remove-duplicates (vector-of it) keys)))
+(macrolet ((def (name)
+             `(defmethod ,(intern (string name) '#:org.shirakumo.trivial-extensible-sequences)
+                  ((it iterator) &rest keys &key &allow-other-keys)
+                (iter (apply #'cl:remove-duplicates (vector-of it) keys)))))
+  (def remove-duplicates) (def delete-duplicates))
