@@ -166,8 +166,9 @@ Add a source by writing an `iter` method that returns an iterator. `make-iterato
 **openers**: `:next` is a function of no arguments, called once per traversal, that sets up
 that traversal's state and returns a `next` thunk returning `(values x ok)`. Optionally,
 `:fold` is an opener for a faster push path, `:size-hint` returns `(values lower upper)` for a
-full traversal, and `:single-pass t` marks a source that reads external state (see the header
-of `src/iterator.lisp`). Parameters live outside the opener, per-traversal state inside it:
+full traversal, `:single-pass t` marks a source that reads external state, and an adapter
+passes the iterators it reads as `:sources` so it is single-pass whenever one of them is (see
+the headers of `src/iterator.lisp` and `src/adapters.lisp`). Parameters live outside the opener, per-traversal state inside it:
 
 ```lisp
 (defstruct countdown (from 3))

@@ -285,3 +285,16 @@
     (is (equal '(1 3 5) (take-list 3 it)))
     (is (= 50 (length (fold-list it)))))
   (is (equal '(1 3 5) (it:collect (it:take 3 (it:map #'1+ (it:filter #'evenp (it:range))))))))
+
+(test single-pass-propagates-through-adapters
+  (is (it::single-pass-p (it:map #'1+ (sp '(1 2)))))
+  (is (it::single-pass-p (it:chain '(1) (sp '(2)))))
+  (is (not (it::single-pass-p (it:zip '(1) (it:range 3)))))
+  ;; CYCLE buffers when a single-pass source sits below another adapter.
+  (is (equal '(2 3 4 2 3 4 2) (it:collect (it:take 7 (it:cycle (it:map #'1+ (sp '(1 2 3))))))))
+  (is (equal '(2 3 2 3 2) (take-list 5 (it:cycle (it:filter #'plusp (sp '(2 3)))))))
+  ;; LENGTH refuses instead of counting (and so consuming) the source.
+  (let ((it (it:filter #'oddp (sp '(1 2 3)))))
+    (signals* sb-sequence:protocol-unimplemented (length it))
+    (is (equal '(1 3) (it:collect it)))
+    (signals it:single-pass-error (it:collect it))))

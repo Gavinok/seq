@@ -260,6 +260,7 @@ dropped (REMOVEP) or replaced by NEW, at most COUNT of them."
                         (funcall pred x)
                         (progn (when left (decf (the fixnum left))) t)))))))
       (make-iterator
+       :sources (list it)
        :next (lambda ()
                (let ((nx (open-next it)) (hit (make-hit)))
                  (declare (function nx hit))
@@ -371,6 +372,7 @@ tested value is the last of it and, for substitutions, NEW is the first."
     (declare (function p))
     (flet ((k (x) (if key (funcall (the function key) x) x)))
       (make-iterator
+       :sources (list a b)
        :next (lambda ()
                (let ((a (cursor a)) (b (cursor b)))
                  (lambda ()

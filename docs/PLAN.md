@@ -57,7 +57,7 @@ Signatures below are the contract. Keep the names; argument details marked
 "(decide)" are up to the implementer, but they must be documented in the docstring.
 
 ### Core (`src/iterator.lisp`, done)
-`iterator`, `iteratorp`, `(make-iterator &key next fold size-hint single-pass)`,
+`iterator`, `iteratorp`, `(make-iterator &key next fold size-hint single-pass sources)`,
 `(open-next it)`, `(open-fold it)`, `(size-hint it-or-cursor)`, generic `(iter object)`,
 `(cursor iterable)`, `cursorp`, `(next cursor)`, `(peek cursor)`,
 conditions `empty-iterator-error`, `single-pass-error`.
@@ -158,12 +158,13 @@ the session analysis. Semantic costs: re-traversal recomputes; `length` without 
 hint is O(n); partial consumption needs an explicit `cursor`.
 
 **Protocol (implemented in `src/iterator.lisp`; read its header).**
-- `(make-iterator :next opener :fold opener :size-hint fn :single-pass bool)`. Openers take no
+- `(make-iterator :next opener :fold opener :size-hint fn :single-pass bool :sources list)`. Openers take no
   arguments and are called once per traversal; parameters are captured outside them,
   per-traversal state is created inside them.
 - `(open-next it)` / `(open-fold it)` start a traversal. A single-pass iterator may be opened
   once; the second open signals `single-pass-error`. Adapters open each source once, one side only,
-  inside their own opener, so single-pass propagates.
+  inside their own opener, and pass them as `:sources`, so an adapter over a single-pass source
+  is itself marked single-pass (`length`, `emptyp` and `cycle` check the mark before opening).
 - `(cursor x)` is one traversal with identity: `next`, `peek`, `size-hint` (remaining).
   `(iter cursor)` is a new single-pass iterator that continues from the cursor, so
   `(let ((c (cursor s))) (next c) (sum c))` works. `next`/`peek` on an iterator is a

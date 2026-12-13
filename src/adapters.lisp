@@ -7,6 +7,7 @@
 ;;;;   (defun map (f it)
 ;;;;     (let ((f (ensure-fn f)) (src (iter it)))   ; parameters: captured once
 ;;;;       (make-iterator
+;;;;        :sources (list src)                       ; single-pass if SRC is
 ;;;;        :next (lambda ()                         ; opener: one per traversal
 ;;;;                (let ((nx (open-next src)))      ; open the source here
 ;;;;                  (lambda () ...)))              ; per-traversal state lives here
@@ -18,7 +19,9 @@
 ;;;; Rules:
 ;;;;  * An opener opens each source exactly once, and only one side of it (never
 ;;;;    both OPEN-NEXT and OPEN-FOLD of the same source: that would be two
-;;;;    traversals).  Single-pass then propagates by itself.
+;;;;    traversals).  Pass the sources as :SOURCES so the adapter is marked
+;;;;    single-pass when any of them is: LENGTH, EMPTYP and CYCLE consult the
+;;;;    mark before opening.
 ;;;;  * All mutable state (counters, flags, buffers) is created inside the opener.
 ;;;;  * The :fold side advances its state before calling K, and stops early by a
 ;;;;    non-local exit out of the source's fold (RETURN-FROM a BLOCK in the fold
@@ -69,6 +72,7 @@ lock-step elements of all of them, stopping at the shortest."
     (if (null its)
         (let ((src (iter it)))
           (make-iterator
+           :sources (list src)
            :next (lambda ()
                    (%with-next (nx src)
                      (lambda () (multiple-value-bind (x ok) (funcall nx)
@@ -80,6 +84,7 @@ lock-step elements of all of them, stopping at the shortest."
            :size-hint (pass-hint src)))
         (let ((srcs (cons (iter it) (cl:map 'list #'iter its))))
           (make-iterator
+           :sources srcs
            :next (lambda ()
                    (let ((nxs (cl:map 'list #'open-next srcs)))
                      ;; Two and three iterables are the common cases; they avoid consing an argument list.
@@ -116,6 +121,7 @@ lock-step elements of all of them, stopping at the shortest."
   (let ((p (ensure-fn pred)) (src (iter it)))
     (declare (function p))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (lambda () (loop (multiple-value-bind (x ok) (funcall nx)
@@ -131,6 +137,7 @@ lock-step elements of all of them, stopping at the shortest."
   (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (lambda () (loop (multiple-value-bind (x ok) (funcall nx)
@@ -149,6 +156,7 @@ size hint is exact when that of IT is, or when IT is infinite."
   (check-type n (integer 0))
   (let ((src (iter it)))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (let ((left n))
@@ -173,6 +181,7 @@ size hint is exact when that of IT is, or when IT is infinite."
   (let ((p (ensure-fn pred)) (src (iter it)))
     (declare (function p))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (let ((done nil))
@@ -199,6 +208,7 @@ size hint is exact when that of IT is, or when IT is infinite."
   (check-type n (integer 0))
   (let ((src (iter it)))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (let ((left n))
@@ -224,6 +234,7 @@ size hint is exact when that of IT is, or when IT is infinite."
   "Yield (index element) lists, indices counting from 0."
   (let ((src (iter it)))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (let ((i 0))
@@ -242,6 +253,7 @@ size hint is exact when that of IT is, or when IT is infinite."
   (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (let ((done nil))
@@ -270,6 +282,7 @@ size hint is exact when that of IT is, or when IT is infinite."
   (let ((p (ensure-fn pred)) (src (iter it)))
     (declare (function p))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (let ((skipping t))
@@ -296,6 +309,7 @@ positive integer."
   (let ((src (iter it)))
     (flet ((count-hint (r) (if (<= r 0) 0 (ceiling r n))))
       (make-iterator
+       :sources (list src)
        :next (lambda ()
                (%with-next (nx src)
                  (let ((c 0))
@@ -323,6 +337,7 @@ positive integer."
 reaches it."
   (let ((srcs (cl:map 'list #'iter its)))
     (make-iterator
+     :sources srcs
      :next (lambda ()
              (let ((rest srcs) (nx nil))
                (lambda ()
@@ -350,6 +365,7 @@ reaches it."
 shortest.  Sources after the first are not pulled once an earlier one ends."
   (let ((srcs (cons (iter it) (cl:map 'list #'iter its))))
     (make-iterator
+     :sources srcs
      :next (lambda ()
              (let ((nxs (cl:map 'list #'open-next srcs)))
                (lambda ()
@@ -366,6 +382,7 @@ elements of each result in turn."
   (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (let ((inner nil))
@@ -392,6 +409,7 @@ elements of each result in turn."
   (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (lambda () (multiple-value-bind (x ok) (funcall nx)
@@ -409,6 +427,7 @@ itself is not yielded)."
   (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (let ((acc init))
@@ -426,6 +445,7 @@ be a positive integer."
   (check-type n (integer 1))
   (let ((src (iter it)))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (lambda ()
@@ -458,6 +478,7 @@ elements give an empty iterator.  N must be a positive integer."
   (check-type n (integer 1))
   (let ((src (iter it)))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
                (let ((ring (make-array n)) (filled 0) (head 0) (done nil))
@@ -490,6 +511,7 @@ re-iterable IT is reopened for each round.  A single-pass IT can only be read
 once, so its first pass is buffered and replayed."
   (let ((src (iter it)))
     (make-iterator
+     :sources (list src)
      :next (lambda ()
              (if (eq (%pass src) :multi)
                  (let ((nx (open-next src)) (any nil) (done nil))
@@ -548,6 +570,7 @@ its KEY and the KEY of the previously yielded element."
                         nil
                         (progn (setf last kx has-last t) t)))))
       (make-iterator
+       :sources (list src)
        :next (lambda ()
                (%with-next (nx src)
                  (let ((last nil) (has-last nil))

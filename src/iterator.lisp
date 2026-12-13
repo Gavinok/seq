@@ -48,19 +48,23 @@
 Each traversal starts from the beginning (see OPEN-NEXT); a single-pass iterator
 can be traversed once.  Also a CL sequence.  Use CURSOR to step through one."))
 
-(defun make-iterator (&key next fold size-hint single-pass)
+(defun make-iterator (&key next fold size-hint single-pass sources)
   "Make an ITERATOR from openers.  NEXT (required) is a function of no
 arguments, called once per traversal, that creates the traversal's state and
 returns its NEXT thunk: () -> (values element t), or (values nil nil) at the end.
 FOLD (optional, a faster push path) is likewise called once per traversal and
 returns a function (k) that calls K on each element.  SIZE-HINT is a function
 returning (values lower upper-or-nil) for a full traversal.  SINGLE-PASS true
-means the iterator reads external state and may be opened only once."
+means the iterator reads external state and may be opened only once.  SOURCES
+is a list of the iterators an adapter reads; the result is single-pass when any
+of them is."
   (check-type next function)
   (check-type fold (or null function))
   (check-type size-hint (or null function))
   (make-instance 'iterator :next next :fold fold :size-hint size-hint
-                           :pass (if single-pass :single :multi)))
+                           :pass (if (or single-pass
+                                           (some (lambda (s) (not (eq (%pass s) :multi))) sources))
+                                       :single :multi)))
 
 (declaim (inline iteratorp))
 (defun iteratorp (x)

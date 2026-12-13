@@ -5,17 +5,11 @@
 (defun inexact (n) (it:filter #'evenp (it:range n)))   ; 0 2 4 … below N, unknown length
 (defun lst (x) (it:collect x))
 
-(declaim (notinline sink))
-(defun sink (x) x)
 
 (defun gen (n)
   "A single-pass iterator over 0 .. N-1 with no size hint."
   (let ((i 0))
     (it:from-fn (lambda () (if (< i n) (values (prog1 i (incf i)) t) (values nil nil))))))
-
-(defmacro signals* (condition form)
-  "SIGNALS, with FORM's value used so the compiler cannot flush a pure CL call."
-  `(signals ,condition (sink ,form)))
 
 (test length-and-emptyp
   (is (= 5 (length (it:range 5))))
@@ -50,7 +44,11 @@
   (let ((g (gen 3)))
     (signals* sb-sequence:protocol-unimplemented (sb-sequence:emptyp g))
     (is (equal '(0 1 2) (lst g))))
-  (is (not (sb-sequence:emptyp (it:take 2 (gen 3))))))
+  ;; adapters over a single-pass source are single-pass too
+  (let ((g (it:take 2 (gen 3))))
+    (signals* sb-sequence:protocol-unimplemented (sb-sequence:emptyp g))
+    (signals* sb-sequence:protocol-unimplemented (length g))
+    (is (equal '(0 1) (lst g)))))
 
 (test unsupported-operations
   (signals* sb-sequence:protocol-unimplemented (elt (it:range 3) 1))

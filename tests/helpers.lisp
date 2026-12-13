@@ -93,3 +93,10 @@ Useful to prove laziness: (counting (n) (it:take 2 (it:map (lambda (x) (funcall 
          (declare (ignorable ,var))
          ,@body)
        ,c)))
+
+(declaim (notinline sink))
+(defun sink (x) x)
+
+(defmacro signals* (condition form)
+  "SIGNALS, with FORM's value used so the compiler cannot flush a pure CL call."
+  `(signals ,condition (sink ,form)))

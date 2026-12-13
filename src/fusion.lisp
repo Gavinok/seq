@@ -131,7 +131,7 @@ walked in place; everything else is pulled through (OPEN-NEXT (ITER FORM))."
       (flet ((pull ()
                `(multiple-value-bind (,x ,ok) (funcall ,nx) (if ,ok ,x (go ,done)))))
         (if (not fast-paths)
-            (progn (fusion-defer nx `(open-next (iter ,v)) 'function)
+            (progn (fusion-defer nx `(locally (declare (notinline open-next)) (open-next (iter ,v))) 'function)
                    (values `((,v ,form)) nil (pull)))
             (let ((cur (gensym "CUR")) (vec (gensym "VEC"))
                   (n (gensym "N")) (i (gensym "I")))
@@ -139,7 +139,7 @@ walked in place; everything else is pulled through (OPEN-NEXT (ITER FORM))."
               (fusion-defer vec `(if (simple-vector-p ,v) ,v #()) 'simple-vector)
               (fusion-defer n `(length ,vec) 'fixnum)
               (fusion-defer i 0 'fixnum)
-              (fusion-defer nx `(if (or (listp ,v) (simple-vector-p ,v)) nil (open-next (iter ,v)))
+              (fusion-defer nx `(if (or (listp ,v) (simple-vector-p ,v)) nil (locally (declare (notinline open-next)) (open-next (iter ,v))))
                             '(or null function))
               (values `((,v ,form)) nil
                       `(cond (,cur (prog1 (car ,cur) (setq ,cur (cdr ,cur))))
@@ -211,7 +211,7 @@ same protocol.  Use only TAGBODY/GO-style control flow in NEXT-FORM."
                                      `(and (typep ,a 'fixnum) (typep ,e 'fixnum)
                                            (typep (+ ,e ,step) 'fixnum)))
                                 nil
-                                (open-next (range ,a ,e ,step)))
+                                (locally (declare (notinline open-next)) (open-next (range ,a ,e ,step))))
                         '(or null function))
           (fusion-defer i `(if ,nx 0 (if (typep ,a 'fixnum) ,a 0)) 'fixnum)
           (unless infinite
