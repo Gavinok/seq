@@ -302,10 +302,10 @@ any other type is built eagerly by COLLECT (LIST, VECTOR, SIMPLE-VECTOR, STRING 
 a sequence type specifier).  Stops at the shortest input."
   (declare (notinline for-each collect))
   (cond ((null result-type)
-         (for-each #'identity (apply #'mapping f seq seqs))
+         (for-each #'identity (apply #'fmap f seq seqs))
          nil)
-        ((eq result-type 'iterator) (apply #'mapping f seq seqs))
-        (t (collect (apply #'mapping f seq seqs) result-type))))
+        ((eq result-type 'iterator) (apply #'fmap f seq seqs))
+        (t (collect (apply #'fmap f seq seqs) result-type))))
 (defun any (pred it)
   "T when some element of IT satisfies PRED (stops at the first), else NIL."
   (let ((p (ensure-fn pred)) (src (iter it)))

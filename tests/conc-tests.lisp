@@ -75,7 +75,7 @@
 
 (test send-all-reiterable-twice
   (let ((ch (conc:make-channel 16))
-        (src (it:mapping #'1+ (it:range 3))))
+        (src (it:fmap #'1+ (it:range 3))))
     (it:send-all src ch)
     (it:send-all src ch :close t)
     (is (equal '(1 2 3 1 2 3) (drain ch)))))
@@ -84,7 +84,7 @@
 
 (test from-chan-fuses
   (let ((exp (funcall (compiler-macro-function 'it:sum)
-                      '(it:sum (it:mapping (lambda (x) (* 2 x)) (it:from-chan ch))) nil)))
+                      '(it:sum (it:fmap (lambda (x) (* 2 x)) (it:from-chan ch))) nil)))
     (is (contains-symbol-p exp "RECV"))
     (is (not (contains-symbol-p exp "MAKE-ITERATOR")))
     (is (not (contains-symbol-p exp "FROM-CHAN")))))
@@ -98,17 +98,17 @@
     (macrolet ((check (consumer-form)
                  `(multiple-value-bind (a b)
                       (both-ways (let ((ch (chan))) ,consumer-form)
-                                 it:sum it:mapping it:filter it:take it:collect it:fold it:from-chan
+                                 it:sum it:fmap it:filter it:take it:collect it:fold it:from-chan
                                  it:size it:find-if it:last-elt it:enumerate it:maximum)
                     (is (equalp a b)))))
-      (check (it:sum (it:mapping (lambda (x) (* 3 x)) (it:filter #'evenp (it:from-chan ch)))))
+      (check (it:sum (it:fmap (lambda (x) (* 3 x)) (it:filter #'evenp (it:from-chan ch)))))
       (check (it:collect (it:take 7 (it:from-chan ch))))
       (check (it:fold #'+ 100 (it:from-chan ch)))
       (check (it:size (it:filter #'oddp (it:from-chan ch))))
       (check (multiple-value-list (it:find-if (lambda (x) (> x 30)) (it:from-chan ch))))
       (check (multiple-value-list (it:last-elt (it:from-chan ch))))
       (check (multiple-value-list (it:maximum (it:enumerate (it:from-chan ch)) :key #'car)))
-      (check (it:collect (it:mapping #'+ (it:from-chan ch) (it:range 1000)))))))
+      (check (it:collect (it:fmap #'+ (it:from-chan ch) (it:range 1000)))))))
 
 (test do-iter-on-channel
   (let ((ch (filled-channel '(1 2 3 4 5 6))) (seen '()))
@@ -129,7 +129,7 @@
 (test thread-pipeline
   (let ((a (conc:make-channel 4)) (b (conc:make-channel 4)))
     (conc:spawn (it:send-all (it:range 100) a :close t))
-    (conc:spawn (it:send-all (it:mapping (lambda (x) (* x x)) (it:filter #'evenp (it:from-chan a)))
+    (conc:spawn (it:send-all (it:fmap (lambda (x) (* x x)) (it:filter #'evenp (it:from-chan a)))
                              b :close t))
     (is (= (loop for i below 100 when (evenp i) sum (* i i))
            (in-thread (it:sum (it:from-chan b)))))))
@@ -187,7 +187,7 @@
 (test fiber-fused-consumers
   (let ((ch (filled-channel (loop for i below 100 collect i))))
     (is (= (loop for i below 100 when (evenp i) sum (* 3 i))
-           (in-fiber (it:sum (it:mapping (lambda (x) (* 3 x))
+           (in-fiber (it:sum (it:fmap (lambda (x) (* 3 x))
                                      (it:filter #'evenp (it:from-chan ch))))))))
   (let ((ch (filled-channel '(5 6 7 8 9 10))))
     (is (equal '(5 6 (7 8 9 10))
@@ -201,13 +201,13 @@
   (is (= 12 (in-fiber (it:->> (filled-channel '(1 2 3 4))
                               it:from-chan
                               (it:filter #'evenp)
-                              (it:mapping (lambda (x) (* 2 x)))
+                              (it:fmap (lambda (x) (* 2 x)))
                               it:sum)))))
 
 (test fiber-producer-consumer-pipeline
   (let ((a (conc:make-channel 4)) (b (conc:make-channel 4)) (res (conc:make-channel 1)))
     (conc:spawn-fiber (it:send-all (it:range 200) a :close t))
-    (conc:spawn-fiber (it:send-all (it:mapping (lambda (x) (* 2 x)) (it:from-chan a)) b :close t))
+    (conc:spawn-fiber (it:send-all (it:fmap (lambda (x) (* 2 x)) (it:from-chan a)) b :close t))
     (conc:spawn-fiber (conc:send res (it:sum (it:from-chan b))))
     (is (= 39800 (await res)))))
 
@@ -245,7 +245,7 @@
 
 (test fused-consumer-parks-in-cps-output
   (flet ((cps (form) (conc:cps-transform form 'k)))
-    (dolist (form '((it:sum (it:mapping (lambda (x) x) (it:from-chan ch)))
+    (dolist (form '((it:sum (it:fmap (lambda (x) x) (it:from-chan ch)))
                     (it:find-if #'evenp (it:from-chan ch))
                     (it:collect (it:take 3 (it:from-chan ch)))
                     (it:do-iter (x (it:from-chan ch)) (print x))
@@ -268,7 +268,7 @@
          (let ((chans (loop repeat n collect (conc:make-channel 0))))
            (dolist (ch chans)
              (conc:spawn* (:fiber t :scheduler sched)
-               (conc:send res (it:sum (it:mapping (lambda (x) (* 2 x)) (it:from-chan ch))))))
+               (conc:send res (it:sum (it:fmap (lambda (x) (* 2 x)) (it:from-chan ch))))))
            (conc:spawn* (:fiber t :scheduler sched)
              (dolist (ch chans)
                (it:send-all '(1 2 3) ch :close t)))

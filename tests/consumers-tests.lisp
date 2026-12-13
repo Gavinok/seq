@@ -37,7 +37,7 @@
               (it:collect (it:from-fn (let ((i 0)) (lambda () (if (< i 100) (values (prog1 i (incf i)) t) (values nil nil))))) 'vector)))
   (is (equal "abc" (it:collect '(#\a #\b #\c) 'string)))
   (is (equal "" (it:collect nil 'string)))
-  (is (equal "abc" (it:collect (it:mapping #'char-downcase "ABC") 'string)))
+  (is (equal "abc" (it:collect (it:fmap #'char-downcase "ABC") 'string)))
   (is (equal '(1 2) (coerce (it:collect '(1 2) '(vector fixnum)) 'list)))
   (is (typep (it:collect '(1 2) '(vector fixnum)) '(vector fixnum)))
   (let ((h (it:collect '((:a . 1) (:b . 2)) 'hash-table)))
@@ -107,7 +107,7 @@
     (is (null (it:collect c)))))
 
 (test interleaving-next-and-consumers
-  (let ((c (it:cursor (it:mapping #'1+ (it:range 10)))))
+  (let ((c (it:cursor (it:fmap #'1+ (it:range 10)))))
     (is (equal '(1 t) (mv-list (it:next c))))
     (is (= 2 (it:fold (lambda (a x) (declare (ignore a)) x) 0 (it:take 1 c))))
     (is (equal '(3 t) (mv-list (it:next c))))
@@ -120,7 +120,7 @@
 
 (test consumers-are-re-iterable
   ;; every consumer on a re-iterable iterator gives the same answer twice
-  (let ((it (it:mapping #'1+ (it:range 6)))
+  (let ((it (it:fmap #'1+ (it:range 6)))
         (calls (list (lambda (x) (it:fold #'+ 0 x))
                      (lambda (x) (it:reduce #'+ x))
                      (lambda (x) (it:reduce #'+ x :initial-value 10))
@@ -168,7 +168,7 @@
       (funcall f s)
       (signals it:single-pass-error (funcall f s))))
   ;; also through an adapter
-  (let ((s (it:mapping #'1+ (single-pass-source 3))))
+  (let ((s (it:fmap #'1+ (single-pass-source 3))))
     (is (equal '(1 2 3) (it:collect s)))
     (signals it:single-pass-error (it:collect s))
     (signals it:single-pass-error (it:sum s))))
@@ -200,7 +200,7 @@
 (test consumers-are-lazy
   (flet ((pulled (consumer)
            (counting (n)
-             (funcall consumer (it:mapping (lambda (x) (funcall n) x) (it:range))))))
+             (funcall consumer (it:fmap (lambda (x) (funcall n) x) (it:range))))))
     (is (= 4 (pulled (lambda (s) (it:find-if (lambda (x) (= x 3)) s)))))
     (is (= 4 (pulled (lambda (s) (it:position-if (lambda (x) (= x 3)) s)))))
     (is (= 4 (pulled (lambda (s) (it:any (lambda (x) (= x 3)) s)))))
@@ -213,8 +213,8 @@
     (is (= 4 (counting (n) (it:find-if (lambda (x) (funcall n) (= x 3)) src))))
     (is (= 4 (counting (n) (it:find-if (lambda (x) (funcall n) (= x 3)) src)))))
   ;; nothing is computed until a consumer asks
-  (is (= 0 (counting (n) (it:mapping (lambda (x) (funcall n) x) (it:range 10)))))
-  (is (= 0 (counting (n) (it:cursor (it:mapping (lambda (x) (funcall n) x) (it:range 10)))))))
+  (is (= 0 (counting (n) (it:fmap (lambda (x) (funcall n) x) (it:range 10)))))
+  (is (= 0 (counting (n) (it:cursor (it:fmap (lambda (x) (funcall n) x) (it:range 10)))))))
 
 (test min-max
   (is (equal '(1 t) (mv-list (it:minimum '(3 1 2)))))
@@ -259,4 +259,4 @@
   (let ((h (make-hash-table)))
     (setf (gethash 1 h) 10)
     (is (equal '((1 . 10)) (it:collect h)))
-    (is (= 10 (it:sum (it:mapping #'cdr h))))))
+    (is (= 10 (it:sum (it:fmap #'cdr h))))))

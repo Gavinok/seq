@@ -48,7 +48,7 @@
         (is (search "collect it first" (princ-to-string e)))))))
 
 (test single-pass-propagates-through-adapters
-  (let ((m (it:mapping #'1+ (counter-iterator 3 :single-pass t))))
+  (let ((m (it:fmap #'1+ (counter-iterator 3 :single-pass t))))
     (is (equal '(1 2 3) (it:collect m)))
     (signals it:single-pass-error (it:collect m))))
 
@@ -80,8 +80,8 @@
     (is (exhausted-p c))))
 
 (test cursor-peek-is-lazy
-  (is (= 0 (counting (n) (it:cursor (it:mapping (lambda (x) (funcall n) x) (it:range 5))))))
-  (is (= 1 (counting (n) (let ((c (it:cursor (it:mapping (lambda (x) (funcall n) x) (it:range 5)))))
+  (is (= 0 (counting (n) (it:cursor (it:fmap (lambda (x) (funcall n) x) (it:range 5))))))
+  (is (= 1 (counting (n) (let ((c (it:cursor (it:fmap (lambda (x) (funcall n) x) (it:range 5)))))
                            (it:peek c) (it:peek c) (it:next c))))))
 
 (test cursor-over-any-iterable
@@ -95,7 +95,7 @@
   ;; The old design swapped closures inside the iterator, so peeking lost an
   ;; element for adapters built earlier.  Cursors are independent traversals.
   (let* ((r (it:range 5))
-         (m (it:mapping #'1+ r))
+         (m (it:fmap #'1+ r))
          (c (it:cursor r)))
     (it:peek c)
     (is (equal '(1 2 3 4 5) (it:collect m)))
@@ -150,7 +150,7 @@
 ;;; The bugs that motivated re-iterable iterators.
 
 (test re-traversal-regressions
-  (let ((s (it:mapping #'1+ (it:range 5))))   ; 1 2 3 4 5
+  (let ((s (it:fmap #'1+ (it:range 5))))   ; 1 2 3 4 5
     (is (eql 4 (it:find-if (lambda (x) (= x 4)) s)))
     (is (= 2 (it:size (it:filter #'evenp s))))
     (is (= 5 (it:size s)))

@@ -247,7 +247,7 @@ Renamed (no longer shadowed; CL's own `last`, `min`, `max`, `inspect` are untouc
 
 | Old | New | Notes |
 |---|---|---|
-| lazy `(map f it &rest its)` | `(mapping f it &rest its)` | The one-word lazy map; same semantics and fusion as before. `(map 'seq:iterator f it)` expands to it. |
+| lazy `(map f it &rest its)` | `(fmap f it &rest its)` | The one-word lazy map; same semantics and fusion as before. `(map 'seq:iterator f it)` expands to it. |
 | `(count it)` (counts all) | `(size it)` | Consumes the iterator. |
 | `(min it &key key)` / `(max it &key key)` | `minimum` / `maximum` | `min-by` / `max-by` are unchanged. |
 | `(last it)` | `(last-elt it)` | Name follows alexandria's `last-elt`. Returns `(values x ok)`. |
@@ -261,8 +261,8 @@ Fusion requirements:
 - `:test`/`:key` function arguments are inlined the same way as other function
   arguments (`fusion-fn-call`).
 - `:start`/`:end` fuse as skip/take, keeping the original indices for `position`.
-- `mapping` and `(map 'seq:iterator …)` are fusion sources. `(map 'list f xs)` etc.
-  fuse as `collect` over `mapping`.
+- `fmap` and `(map 'seq:iterator …)` are fusion sources. `(map 'list f xs)` etc.
+  fuse as `collect` over `fmap`.
 - `seq/conc`'s CPS macros cover the new consumer names (`find-if`, `size`, `minimum`, …).
 
 Threading: `->>` appends the iterable last, so `(->> xs (find 3))` works, but a call

@@ -18,7 +18,7 @@
    ;; seq/conc (defined only when that system is loaded)
    #:from-chan #:send-all
    ;; adapters
-   #:map #:mapping #:filter #:filter-map #:map-while #:take #:take-while #:skip
+   #:map #:fmap #:filter #:filter-map #:map-while #:take #:take-while #:skip
    #:skip-while #:step-by #:chain #:zip #:enumerate #:flat-map #:flatten
    #:tap #:scan #:chunks #:windows #:cycle #:dedup
    ;; consumers

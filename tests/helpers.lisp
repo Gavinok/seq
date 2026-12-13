@@ -86,7 +86,7 @@ starts with the list EXPECTED, on both paths, and traversals are independent."
 
 (defmacro counting ((var) &body body)
   "Run BODY with VAR bound to a counter; (FUNCALL VAR) increments it.  Returns the count.
-Useful to prove laziness: (counting (n) (it:take 2 (it:mapping (lambda (x) (funcall n) x) ...)))"
+Useful to prove laziness: (counting (n) (it:take 2 (it:fmap (lambda (x) (funcall n) x) ...)))"
   (let ((c (gensym "C")))
     `(let ((,c 0))
        (let ((,var (lambda () (incf ,c))))

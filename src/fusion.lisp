@@ -289,7 +289,7 @@ lets the element through, and yields it."
               ,test)
            ,x))))
 
-(define-fusion-source mapping (done f it &rest its)
+(define-fusion-source fmap (done f it &rest its)
   (multiple-value-bind (fb fd call) (fusion-fn-call f)
     (let ((bs fb) (ds fd) (ns '()))
       (dolist (s (cons it its))
@@ -422,7 +422,7 @@ lets the element through, and yields it."
 (define-fusion-source map (done result-type f it &rest its)
   (if (and (consp result-type) (eq (car result-type) 'quote) (eq (second result-type) 'iterator)
            (null (cddr result-type)))
-      (funcall (first (gethash 'mapping *fusion-sources*)) done (list* f it its))
+      (funcall (first (gethash 'fmap *fusion-sources*)) done (list* f it its))
       (expand-unknown `(map ,result-type ,f ,it ,@its) done t)))
 
 ;;; Bounding indices (:start/:end) of CL-style consumers.  (%WINDOW seq start end
@@ -779,9 +779,9 @@ Returns NIL (decline) for keywords that cannot be fused."
                    (or (second type) :nil)))))
     (case ty
       ((nil) nil)
-      (:nil `(for-each #'identity (mapping ,f ,seq ,@seqs)))
-      (iterator `(mapping ,f ,seq ,@seqs))
-      (t `(collect (mapping ,f ,seq ,@seqs) ',ty)))))
+      (:nil `(for-each #'identity (fmap ,f ,seq ,@seqs)))
+      (iterator `(fmap ,f ,seq ,@seqs))
+      (t `(collect (fmap ,f ,seq ,@seqs) ',ty)))))
 
 (define-fusion-consumer any (pred it)
   (multiple-value-bind (fb fd call) (fusion-fn-call pred)

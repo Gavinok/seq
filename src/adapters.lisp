@@ -64,7 +64,7 @@
           (when h (setf hi (if hi (cl:min hi h) h)))))
       (values lo hi))))
 
-(defun mapping (f it &rest its)
+(defun fmap (f it &rest its)
   "Lazily apply F to each element of IT; with several iterables, to the
 lock-step elements of all of them, stopping at the shortest.  Returns an
 iterator; (MAP 'SEQ:ITERATOR F IT ...) is the same thing."

@@ -6,7 +6,7 @@ Lazy, Rust-style iterators for Common Lisp that are also real CL sequences.
   re-iterable lazy value (like C#'s `IEnumerable` or Kotlin's `Sequence`): every traversal starts
   from the beginning. A `seq:cursor` steps through one traversal with `next` and `peek`.
 - Sources, adapters and consumers in the style of Rust's `Iterator` / Clojure's seq library.
-- A literal chain such as `(sum (mapping f (filter p (range n))))` is compiled into one loop.
+- A literal chain such as `(sum (fmap f (filter p (range n))))` is compiled into one loop.
 - `cl:reduce`, `cl:find-if`, `cl:remove-if`, `cl:map`, `loop … being the elements of` etc. work on iterators.
 - Infinite sources are fine: everything is lazy and pulls only what is needed.
 
@@ -60,7 +60,7 @@ and `iter` on lists, vectors, strings, hash tables (yields `(key . value)`) and 
 ### Adapters (lazy)
 
 ```lisp
-(it:collect (it:mapping #'+ '(1 2 3) #(10 20 30)))        ; => (11 22 33)   several iterables
+(it:collect (it:fmap #'+ '(1 2 3) #(10 20 30)))        ; => (11 22 33)   several iterables
 (it:collect (it:filter #'evenp (it:range 10)))        ; => (0 2 4 6 8)
 (it:collect (it:zip '(1 2 3) "abc"))                  ; => ((1 #\a) (2 #\b) (3 #\c))
 (it:collect (it:enumerate "ab"))                      ; => ((0 #\a) (1 #\b))
@@ -98,8 +98,8 @@ Optional results are `(values x t)` or `(values nil nil)`.
 ```lisp
 (it:collect (it:range 3))                  ; => (0 1 2)      list is the default
 (it:collect (it:range 3) 'vector)          ; => #(0 1 2)
-(it:collect (it:mapping #'char-upcase "abc") 'string)   ; => "ABC"
-(it:collect (it:mapping (lambda (x) (cons x (* x x))) (it:range 3)) 'hash-table)
+(it:collect (it:fmap #'char-upcase "abc") 'string)   ; => "ABC"
+(it:collect (it:fmap (lambda (x) (cons x (* x x))) (it:range 3)) 'hash-table)
 ```
 
 `simple-vector` and any sequence type specifier also work; an exact size hint preallocates.
@@ -109,7 +109,7 @@ Optional results are `(values x t)` or `(values nil nil)`.
 ```lisp
 (it:->> (it:range)
         (it:filter #'oddp)
-        (it:mapping (lambda (x) (* x x)))
+        (it:fmap (lambda (x) (* x x)))
         (it:take 4)
         it:collect)                                   ; => (1 9 25 49)
 
@@ -130,7 +130,7 @@ Optional results are `(values x t)` or `(values nil nil)`.
 An iterator holds no position, so using it twice gives the same elements twice:
 
 ```lisp
-(let ((squares (it:mapping (lambda (x) (* x x)) (it:range 5))))
+(let ((squares (it:fmap (lambda (x) (* x x)) (it:range 5))))
   (list (it:sum squares) (it:collect squares)))       ; => (30 (0 1 4 9 16))
 ```
 
@@ -146,9 +146,9 @@ if you need it twice. Adapters over a single-pass source are single-pass too.
 ### Using `cl:` functions on iterators
 
 ```lisp
-(reduce #'+ (it:mapping #'1+ (it:range 5)))                              ; => 15
-(it:find-if (lambda (x) (> x 100)) (it:mapping (lambda (x) (* x x)) (it:range)))  ; => 121
-(it:position 12 (it:mapping (lambda (x) (* 3 x)) (it:range)))               ; => 4
+(reduce #'+ (it:fmap #'1+ (it:range 5)))                              ; => 15
+(it:find-if (lambda (x) (> x 100)) (it:fmap (lambda (x) (* x x)) (it:range)))  ; => 121
+(it:position 12 (it:fmap (lambda (x) (* 3 x)) (it:range)))               ; => 4
 (some (lambda (x) (and (> x 5) x)) (it:range))                       ; => 6
 (it:collect (it:take 3 (remove-if #'evenp (it:range))))              ; => (1 3 5)  lazy
 (length (it:range 7))                                                ; => 7  (exact size hint)
@@ -172,7 +172,7 @@ meaning were renamed rather than shadowed:
 
 | seq | notes |
 |---|---|
-| `mapping` | lazy map; `(it:map 'it:iterator f …)` is the same, `(it:map 'list f …)` works like `cl:map` |
+| `fmap` | lazy map; `(it:map 'it:iterator f …)` is the same, `(it:map 'list f …)` works like `cl:map` |
 | `size` | count of all elements (1-argument `count`) |
 | `minimum`, `maximum` | were `min`, `max` |
 | `last-elt` | was `last` |
@@ -201,7 +201,7 @@ the headers of `src/iterator.lisp` and `src/adapters.lisp`). Parameters live out
              (lambda () (if (plusp n) (values (prog1 n (decf n)) t) (values nil nil)))))
    :size-hint (lambda () (let ((n (countdown-from c))) (values n n)))))
 
-(it:collect (it:mapping #'1+ (make-countdown)))     ; => (4 3 2)
+(it:collect (it:fmap #'1+ (make-countdown)))     ; => (4 3 2)
 ```
 
 To let literal chains over your source fuse into a loop, register it with
@@ -219,7 +219,7 @@ yields the next element or does `(go done)` when exhausted:
     (values `((,i ,n)) nil
             `(if (plusp ,i) (decf ,i) (go ,done)))))
 
-(it:sum (it:mapping #'1+ (countdown 4)))                    ; => 10
+(it:sum (it:fmap #'1+ (countdown 4)))                    ; => 10
 ```
 
 The docstring of `define-fusion-source` and the `fusion-*` helpers cover sub-form expansion
@@ -245,7 +245,7 @@ fibers). It needs `conc.asd` to be findable by ASDF.
       (result (conc:make-channel 1)))
   (conc:spawn-fiber (it:send-all (it:range 1 101) nums :close t))
   (conc:spawn-fiber
-    (conc:send result (it:sum (it:mapping (lambda (x) (* x x))
+    (conc:send result (it:sum (it:fmap (lambda (x) (* x x))
                                       (it:filter #'evenp (it:from-chan nums))))))
   (conc:recv result))                                   ; => 171700
 ```
@@ -260,7 +260,7 @@ roughly 300–400 ns per message, so the iterator layer adds little on top. Run 
 1. **Fused.** Compiler macros on the consumers (`fold reduce for-each collect sum product
    size find find-if position position-if any all minimum maximum last-elt nth`) and on `do-iter` see a literal chain and
    rewrite it into a single `tagbody` loop with no iterator allocation. Sources `range repeat
-   iterate once empty unfold from-fn` and adapters `mapping filter filter-map map-while take
+   iterate once empty unfold from-fn` and adapters `fmap filter filter-map map-while take
    take-while skip skip-while step-by enumerate tap zip chain` fuse; anything else is
    an opaque runtime iterator inside the loop (so fusion never changes results). Argument
    forms are evaluated exactly once, in order. Unknown sources get a runtime `typecase`
@@ -343,7 +343,7 @@ exact hint everything works. `equal`/`equalp` compare iterators by identity.
 ## Limitations
 
 - **Re-traversal recomputes.** Using an iterator twice runs the whole pipeline twice,
-  including side effects in `mapping`/`tap` functions. `collect` it to compute once.
+  including side effects in `fmap`/`tap` functions. `collect` it to compute once.
 - **Holding an iterator holds its source.** An iterator over a big list keeps the list alive
   for as long as the iterator is reachable, since another traversal might need it. Elements
   computed by adapters are never retained.

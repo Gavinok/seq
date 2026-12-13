@@ -377,7 +377,7 @@ tested value is the last of it and, for substitutions, NEW is the first."
 ;;; Lazy constructors: cl:map, cl:concatenate and cl:merge with result type ITERATOR
 
 (defmethod sequence:map ((proto iterator) function sequence &rest sequences)
-  (apply #'mapping function sequence sequences))
+  (apply #'fmap function sequence sequences))
 
 (defmethod sequence:concatenate ((proto iterator) &rest sequences)
   (apply #'chain sequences))
