@@ -190,7 +190,15 @@ are always scanned forwards (see %REVERSE-SCAN-P)."
                (setq res x idx i found t)
                stop-first)))
       (declare (dynamic-extent #'visit))
-      (%scan seq start end from-end nil #'visit))
+      (if (and (eql start 0) (null end) (null from-end) (null key))
+          ;; the common case: no window, no key
+          (let ((i 0))
+            (declare (fixnum i))
+            (block scan
+              (%do-fold (x (iter seq))
+                (when (funcall match x) (setq res x idx i found t) (return-from scan))
+                (incf i))))
+          (%scan seq start end from-end nil #'visit)))
     (values res found idx)))
 
 (defun %count-core (match key seq start end)
@@ -202,7 +210,9 @@ are always scanned forwards (see %REVERSE-SCAN-P)."
              (when (funcall match (if key (funcall (the function key) x) x)) (incf n))
              nil))
       (declare (dynamic-extent #'visit))
-      (%scan seq start end nil t #'visit))
+      (if (and (eql start 0) (null end) (null key))
+          (%do-fold (x (iter seq)) (when (funcall match x) (incf n)))
+          (%scan seq start end nil t #'visit)))
     n))
 
 (defun find (item seq &key key test test-not (start 0) end from-end)
