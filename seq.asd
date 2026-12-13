@@ -25,6 +25,7 @@
                (:file "adapters-tests")
                (:file "consumers-tests")
                (:file "fusion-tests")
+               (:file "compat-tests")
                (:file "sequence-tests"))
   :perform (test-op (o c) (uiop:symbol-call :seq/tests :run-all)))
 

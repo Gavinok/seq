@@ -64,9 +64,10 @@
           (when h (setf hi (if hi (cl:min hi h) h)))))
       (values lo hi))))
 
-(defun map (f it &rest its)
+(defun mapping (f it &rest its)
   "Lazily apply F to each element of IT; with several iterables, to the
-lock-step elements of all of them, stopping at the shortest."
+lock-step elements of all of them, stopping at the shortest.  Returns an
+iterator; (MAP 'SEQ:ITERATOR F IT ...) is the same thing."
   (let ((f (ensure-fn f)))
     (declare (function f))
     (if (null its)
@@ -404,8 +405,8 @@ elements of each result in turn."
   "Flatten one level: IT's elements must themselves be iterables."
   (flat-map #'identity it))
 
-(defun inspect (f it)
-  "Call F on each element as it passes through, for side effects."
+(defun tap (f it)
+  "Lazily call F on each element as it passes through, for side effects."
   (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
     (make-iterator

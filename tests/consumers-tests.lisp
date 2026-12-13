@@ -37,7 +37,7 @@
               (it:collect (it:from-fn (let ((i 0)) (lambda () (if (< i 100) (values (prog1 i (incf i)) t) (values nil nil))))) 'vector)))
   (is (equal "abc" (it:collect '(#\a #\b #\c) 'string)))
   (is (equal "" (it:collect nil 'string)))
-  (is (equal "abc" (it:collect (it:map #'char-downcase "ABC") 'string)))
+  (is (equal "abc" (it:collect (it:mapping #'char-downcase "ABC") 'string)))
   (is (equal '(1 2) (coerce (it:collect '(1 2) '(vector fixnum)) 'list)))
   (is (typep (it:collect '(1 2) '(vector fixnum)) '(vector fixnum)))
   (let ((h (it:collect '((:a . 1) (:b . 2)) 'hash-table)))
@@ -57,20 +57,20 @@
   (is (= 1 (it:product nil)))
   (is (= (expt 2 100) (it:product (it:repeat 2 100))))
   (is (= (1+ most-positive-fixnum) (it:sum (list most-positive-fixnum 1))))
-  (is (= 0 (it:count nil)))
-  (is (= 5 (it:count (it:range 5))))
-  (is (= 50 (it:count (it:filter #'evenp (it:range 100))))))
+  (is (= 0 (it:size nil)))
+  (is (= 5 (it:size (it:range 5))))
+  (is (= 50 (it:size (it:filter #'evenp (it:range 100))))))
 
 (test find-position-any-all
-  (is (equal '(4 t) (mv-list (it:find #'evenp '(1 3 4 5 6)))))
-  (is (equal '(nil nil) (mv-list (it:find #'evenp '(1 3)))))
-  (is (equal '(nil nil) (mv-list (it:find #'evenp nil))))
-  (is (equal '(nil t) (mv-list (it:find #'null '(1 nil 2)))))
-  (is (equal '(10 t) (mv-list (it:find (lambda (x) (> x 9)) (it:range)))))
-  (is (eql 2 (it:position #'evenp '(1 3 4 5 6))))
-  (is (null (it:position #'evenp '(1 3))))
-  (is (null (it:position #'evenp nil)))
-  (is (eql 0 (it:position #'evenp (it:range))))
+  (is (equal '(4 t) (mv-list (it:find-if #'evenp '(1 3 4 5 6)))))
+  (is (equal '(nil nil) (mv-list (it:find-if #'evenp '(1 3)))))
+  (is (equal '(nil nil) (mv-list (it:find-if #'evenp nil))))
+  (is (equal '(nil t) (mv-list (it:find-if #'null '(1 nil 2)))))
+  (is (equal '(10 t) (mv-list (it:find-if (lambda (x) (> x 9)) (it:range)))))
+  (is (eql 2 (it:position-if #'evenp '(1 3 4 5 6))))
+  (is (null (it:position-if #'evenp '(1 3))))
+  (is (null (it:position-if #'evenp nil)))
+  (is (eql 0 (it:position-if #'evenp (it:range))))
   (is (eq t (it:any #'evenp '(1 2))))
   (is (null (it:any #'evenp '(1 3))))
   (is (null (it:any #'evenp nil)))
@@ -82,9 +82,9 @@
 
 (test consumers-early-exit-leaves-cursor
   (let ((c (it:cursor (it:range 10))))
-    (is (equal '(3 t) (mv-list (it:find (lambda (x) (= x 3)) c))))
+    (is (equal '(3 t) (mv-list (it:find-if (lambda (x) (= x 3)) c))))
     (is (equal '(4 t) (mv-list (it:next c))))
-    (is (eql 1 (it:position #'evenp c)))   ; 5 odd, 6 even at index 1
+    (is (eql 1 (it:position-if #'evenp c)))   ; 5 odd, 6 even at index 1
     (is (equal '(7 t) (mv-list (it:next c))))
     (is (eq t (it:any (lambda (x) (= x 8)) c)))
     (is (equal '(9 t) (mv-list (it:peek c))))
@@ -107,7 +107,7 @@
     (is (null (it:collect c)))))
 
 (test interleaving-next-and-consumers
-  (let ((c (it:cursor (it:map #'1+ (it:range 10)))))
+  (let ((c (it:cursor (it:mapping #'1+ (it:range 10)))))
     (is (equal '(1 t) (mv-list (it:next c))))
     (is (= 2 (it:fold (lambda (a x) (declare (ignore a)) x) 0 (it:take 1 c))))
     (is (equal '(3 t) (mv-list (it:next c))))
@@ -120,31 +120,31 @@
 
 (test consumers-are-re-iterable
   ;; every consumer on a re-iterable iterator gives the same answer twice
-  (let ((it (it:map #'1+ (it:range 6)))
+  (let ((it (it:mapping #'1+ (it:range 6)))
         (calls (list (lambda (x) (it:fold #'+ 0 x))
                      (lambda (x) (it:reduce #'+ x))
                      (lambda (x) (it:reduce #'+ x :initial-value 10))
                      (lambda (x) (it:for-each #'identity x))
                      #'it:collect
                      (lambda (x) (it:collect x 'vector))
-                     #'it:sum #'it:product #'it:count
-                     (lambda (x) (mv-list (it:find #'evenp x)))
-                     (lambda (x) (it:position #'evenp x))
+                     #'it:sum #'it:product #'it:size
+                     (lambda (x) (mv-list (it:find-if #'evenp x)))
+                     (lambda (x) (it:position-if #'evenp x))
                      (lambda (x) (it:any (lambda (e) (> e 5)) x))
                      (lambda (x) (it:all #'plusp x))
-                     (lambda (x) (mv-list (it:min x)))
-                     (lambda (x) (mv-list (it:max x)))
+                     (lambda (x) (mv-list (it:minimum x)))
+                     (lambda (x) (mv-list (it:maximum x)))
                      (lambda (x) (mv-list (it:min-by #'- x)))
                      (lambda (x) (mv-list (it:max-by #'- x)))
-                     (lambda (x) (mv-list (it:last x)))
+                     (lambda (x) (mv-list (it:last-elt x)))
                      (lambda (x) (mv-list (it:nth 3 x)))
                      (lambda (x) (mv-list (it:partition #'evenp x))))))
     (dolist (f calls)
       (is (equalp (funcall f it) (funcall f it)))))
   (let ((it (it:range 5)))
-    (is (equal '(2 t) (mv-list (it:find (lambda (x) (> x 1)) it))))
-    (is (= 5 (it:count it)))
-    (is (equal '(2 t) (mv-list (it:find (lambda (x) (> x 1)) it))))))
+    (is (equal '(2 t) (mv-list (it:find-if (lambda (x) (> x 1)) it))))
+    (is (= 5 (it:size it)))
+    (is (equal '(2 t) (mv-list (it:find-if (lambda (x) (> x 1)) it))))))
 
 (test consumers-on-single-pass
   ;; the first call works, the second signals; checked for every consumer
@@ -153,22 +153,22 @@
                    (lambda (x) (it:for-each #'identity x))
                    #'it:collect
                    (lambda (x) (it:collect x 'vector))
-                   #'it:sum #'it:product #'it:count
-                   (lambda (x) (it:find #'evenp x))
-                   (lambda (x) (it:position #'evenp x))
+                   #'it:sum #'it:product #'it:size
+                   (lambda (x) (it:find-if #'evenp x))
+                   (lambda (x) (it:position-if #'evenp x))
                    (lambda (x) (it:any #'evenp x))
                    (lambda (x) (it:all #'evenp x))
-                   #'it:min #'it:max
+                   #'it:minimum #'it:maximum
                    (lambda (x) (it:min-by #'- x))
                    (lambda (x) (it:max-by #'- x))
-                   #'it:last
+                   #'it:last-elt
                    (lambda (x) (it:nth 1 x))
                    (lambda (x) (it:partition #'evenp x))))
     (let ((s (single-pass-source 5)))
       (funcall f s)
       (signals it:single-pass-error (funcall f s))))
   ;; also through an adapter
-  (let ((s (it:map #'1+ (single-pass-source 3))))
+  (let ((s (it:mapping #'1+ (single-pass-source 3))))
     (is (equal '(1 2 3) (it:collect s)))
     (signals it:single-pass-error (it:collect s))
     (signals it:single-pass-error (it:sum s))))
@@ -200,9 +200,9 @@
 (test consumers-are-lazy
   (flet ((pulled (consumer)
            (counting (n)
-             (funcall consumer (it:map (lambda (x) (funcall n) x) (it:range))))))
-    (is (= 4 (pulled (lambda (s) (it:find (lambda (x) (= x 3)) s)))))
-    (is (= 4 (pulled (lambda (s) (it:position (lambda (x) (= x 3)) s)))))
+             (funcall consumer (it:mapping (lambda (x) (funcall n) x) (it:range))))))
+    (is (= 4 (pulled (lambda (s) (it:find-if (lambda (x) (= x 3)) s)))))
+    (is (= 4 (pulled (lambda (s) (it:position-if (lambda (x) (= x 3)) s)))))
     (is (= 4 (pulled (lambda (s) (it:any (lambda (x) (= x 3)) s)))))
     (is (= 4 (pulled (lambda (s) (it:all (lambda (x) (< x 3)) s)))))
     (is (= 4 (pulled (lambda (s) (it:nth 3 s)))))
@@ -210,22 +210,22 @@
     (is (= 3 (pulled (lambda (s) (it:reduce #'+ (it:take 3 s)))))))
   ;; the same, from a variable so the runtime fallback runs
   (let ((src (it:range)))
-    (is (= 4 (counting (n) (it:find (lambda (x) (funcall n) (= x 3)) src))))
-    (is (= 4 (counting (n) (it:find (lambda (x) (funcall n) (= x 3)) src)))))
+    (is (= 4 (counting (n) (it:find-if (lambda (x) (funcall n) (= x 3)) src))))
+    (is (= 4 (counting (n) (it:find-if (lambda (x) (funcall n) (= x 3)) src)))))
   ;; nothing is computed until a consumer asks
-  (is (= 0 (counting (n) (it:map (lambda (x) (funcall n) x) (it:range 10)))))
-  (is (= 0 (counting (n) (it:cursor (it:map (lambda (x) (funcall n) x) (it:range 10)))))))
+  (is (= 0 (counting (n) (it:mapping (lambda (x) (funcall n) x) (it:range 10)))))
+  (is (= 0 (counting (n) (it:cursor (it:mapping (lambda (x) (funcall n) x) (it:range 10)))))))
 
 (test min-max
-  (is (equal '(1 t) (mv-list (it:min '(3 1 2)))))
-  (is (equal '(3 t) (mv-list (it:max '(3 1 2)))))
-  (is (equal '(nil nil) (mv-list (it:min nil))))
-  (is (equal '(nil nil) (mv-list (it:max nil))))
-  (is (equal '(5 t) (mv-list (it:min '(5)))))
-  (is (equal '(-3 t) (mv-list (it:min '(1 -3 2)))))
-  (is (equal '(1 t) (mv-list (it:min '(1 -3 2) :key #'abs))))
-  (is (equal '(-3 t) (mv-list (it:max '(1 -3 2) :key #'abs))))
-  (is (equal '(1.5 t) (mv-list (it:min '(2 1.5 3)))))
+  (is (equal '(1 t) (mv-list (it:minimum '(3 1 2)))))
+  (is (equal '(3 t) (mv-list (it:maximum '(3 1 2)))))
+  (is (equal '(nil nil) (mv-list (it:minimum nil))))
+  (is (equal '(nil nil) (mv-list (it:maximum nil))))
+  (is (equal '(5 t) (mv-list (it:minimum '(5)))))
+  (is (equal '(-3 t) (mv-list (it:minimum '(1 -3 2)))))
+  (is (equal '(1 t) (mv-list (it:minimum '(1 -3 2) :key #'abs))))
+  (is (equal '(-3 t) (mv-list (it:maximum '(1 -3 2) :key #'abs))))
+  (is (equal '(1.5 t) (mv-list (it:minimum '(2 1.5 3)))))
   (is (equal '("bb" t) (mv-list (it:min-by (lambda (s) (- (length s))) '("a" "bb" "c")))))
   (is (equal '("a" t) (mv-list (it:max-by (lambda (s) (- (length s))) '("a" "bb" "c")))))
   (is (equal '(nil nil) (mv-list (it:min-by #'identity nil))))
@@ -235,10 +235,10 @@
   (is (equal '((2 c) t) (mv-list (it:max-by #'first '((1 a) (2 c) (2 d)))))))
 
 (test last-and-nth
-  (is (equal '(3 t) (mv-list (it:last '(1 2 3)))))
-  (is (equal '(nil nil) (mv-list (it:last nil))))
-  (is (equal '(nil t) (mv-list (it:last '(1 nil)))))
-  (is (equal '(9 t) (mv-list (it:last (it:range 10)))))
+  (is (equal '(3 t) (mv-list (it:last-elt '(1 2 3)))))
+  (is (equal '(nil nil) (mv-list (it:last-elt nil))))
+  (is (equal '(nil t) (mv-list (it:last-elt '(1 nil)))))
+  (is (equal '(9 t) (mv-list (it:last-elt (it:range 10)))))
   (is (equal '(a t) (mv-list (it:nth 0 '(a b)))))
   (is (equal '(b t) (mv-list (it:nth 1 '(a b)))))
   (is (equal '(nil nil) (mv-list (it:nth 2 '(a b)))))
@@ -254,9 +254,9 @@
 
 (test consumers-on-collections
   (is (= 6 (it:sum #(1 2 3))))
-  (is (= 3 (it:count "abc")))
-  (is (equal '(#\c t) (mv-list (it:last "abc"))))
+  (is (= 3 (it:size "abc")))
+  (is (equal '(#\c t) (mv-list (it:last-elt "abc"))))
   (let ((h (make-hash-table)))
     (setf (gethash 1 h) 10)
     (is (equal '((1 . 10)) (it:collect h)))
-    (is (= 10 (it:sum (it:map #'cdr h))))))
+    (is (= 10 (it:sum (it:mapping #'cdr h))))))

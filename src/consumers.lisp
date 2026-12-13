@@ -14,20 +14,6 @@
     (%do-fold (x src) (setf acc (funcall f acc x)))
     acc))
 
-(defun reduce (f it &key (initial-value nil iv-p))
-  "Like CL:REDUCE.  Without INITIAL-VALUE the first element seeds the
-accumulator; an empty IT then returns (F) with no arguments."
-  (let ((f (ensure-fn f)) (src (iter it)))
-    (declare (function f) (notinline fold))
-    (if iv-p
-        (fold f initial-value src)
-        (let ((acc nil) (found nil))
-          (%do-fold (x src)
-            (if found
-                (setf acc (funcall f acc x))
-                (setf acc x found t)))
-          (if found acc (funcall f))))))
-
 (defun for-each (f it)
   "Call F on every element of IT for effect.  Returns NIL."
   (let ((f (ensure-fn f)) (src (iter it)))
@@ -86,32 +72,230 @@ COERCE).  Vectors are preallocated when the size hint is exact."
     (%do-fold (x src) (setf acc (* acc (the number x))))
     acc))
 
-(defun count (it)
-  "Number of elements of IT."
+(defun size (it)
+  "Number of elements of IT.  Consumes the iterator (CL:LENGTH is not usable on
+an iterator without an exact size hint)."
   (let ((c 0) (src (iter it)))
     (declare (fixnum c))
     (%do-fold (x src) (declare (ignore x)) (incf c))
     c))
 
-(defun find (pred it)
-  "First element of IT satisfying PRED: (values x t), or (values nil nil).
-Note the argument order differs from CL:FIND."
-  (let ((p (ensure-fn pred)) (src (iter it)))
-    (declare (function p))
-    (block find
-      (%do-fold (x src) (when (funcall p x) (return-from find (values x t))))
-      (values nil nil))))
+;;; CL-compatible reduce, find, position, count and map.  On lists, vectors and
+;;; strings they behave like the CL functions of the same name (same primary
+;;; values, same errors, including :START/:END checks); any other iterable is
+;;; accepted too.  See docs/PLAN.md, Phase 5.
 
-(defun position (pred it)
-  "Index of the first element of IT satisfying PRED, or NIL."
-  (let ((p (ensure-fn pred)) (src (iter it)) (i 0))
-    (declare (function p) (fixnum i))
-    (block position
-      (%do-fold (x src)
-        (when (funcall p x) (return-from position i))
-        (incf i))
-      nil)))
+(defun %bounds-error (seq start end)
+  (let ((len (if (or (listp seq) (vectorp seq)) (length seq) 0)))
+    (error 'sb-kernel:bounding-indices-bad-error
+           :datum (cons start end)
+           :expected-type `(cons (integer 0 ,len) (integer ,(if (integerp start) start 0) ,len))
+           :object seq)))
 
+(defun %check-index (n)
+  "N, clamped to a fixnum, when it is a non-negative integer; a TYPE-ERROR otherwise."
+  (if (typep n '(integer 0))
+      (cl:min n most-positive-fixnum)
+      (error 'type-error :datum n :expected-type '(integer 0))))
+
+(defun %window-end (seq start end strict)
+  "Validate the bounding indices START (already checked) and END (NIL or an
+index) for SEQ and return END as a fixnum (most-positive-fixnum when NIL).
+Vectors are always checked against their length; lists only when STRICT (when
+not, the scan itself signals if the list ends before the indices are reached,
+as CL:FIND does); iterators are never checked against a length."
+  (declare (fixnum start))
+  (let ((e (and end (%check-index end))))
+    (when (and e (< e start)) (%bounds-error seq start end))
+    (let ((len (cond ((vectorp seq) (length seq))
+                     ((and strict (listp seq) (or (> start 0) e)) (length seq)))))
+      (when (and len (or (> start len) (and e (> e len))))
+        (%bounds-error seq start end)))
+    (or e most-positive-fixnum)))
+
+(defun %list-reaches-p (n list)
+  "True when LIST has at least N conses."
+  (declare (fixnum n))
+  (loop repeat n do (if (consp list) (setq list (cdr list)) (return-from %list-reaches-p nil)))
+  t)
+
+(defun %window-need (seq start end strict)
+  "How many elements a lazily checked list SEQ must yield before it may end
+without a bounding-indices error (0 for everything else)."
+  (declare (fixnum start))
+  (if (and (not strict) (listp seq))
+      (cl:max start (if end (%check-index end) 0))
+      0))
+
+(declaim (inline %reverse-scan-p))
+(defun %reverse-scan-p (seq from-end)
+  (and from-end (or (listp seq) (vectorp seq))))
+
+(defun %scan (seq start end from-end strict fn)
+  "Call (FN x index) on the elements of SEQ with START <= index < END, in order,
+until FN returns true.  With FROM-END, lists and vectors are scanned backwards
+and the return value of FN is the same; the caller must handle iterators, which
+are always scanned forwards (see %REVERSE-SCAN-P)."
+  (declare (function fn))
+  (let* ((s (%check-index start))
+         (e (%window-end seq s end (or strict from-end)))
+         (lazy (and (not strict) (not from-end) (listp seq))))
+    (declare (fixnum s e))
+    (cond
+      ((and from-end (%reverse-scan-p seq from-end))
+       (let* ((v (if (vectorp seq) seq (coerce seq 'simple-vector)))
+              (e (cl:min e (length v))))
+         (loop for i of-type fixnum from (1- e) downto s
+               do (when (funcall fn (aref v i) i) (return)))))
+      ((>= s e)
+       (when (and lazy (> s 0) (not (%list-reaches-p s seq)))
+         (%bounds-error seq start end)))
+      (t
+       (let ((src (iter seq)) (i 0))
+         (declare (fixnum i))
+         (block scan
+           (%do-fold (x src)
+             (when (and (>= i s) (funcall fn x i)) (return-from scan))
+             (incf i)
+             (when (>= i e) (return-from scan)))
+           (when (and lazy (< i (cl:max s (if end (%check-index end) 0))))
+             (%bounds-error seq start end))))))
+    nil))
+
+(defun %item-matcher (item test test-not)
+  "A function of one (keyed) element: CL's (TEST ITEM element), as for CL:FIND."
+  (cond ((and test test-not)
+         (error "Both :TEST and :TEST-NOT were supplied."))
+        (test (let ((test (ensure-fn test)))
+                (declare (function test))
+                (lambda (x) (funcall test item x))))
+        (test-not (let ((test-not (ensure-fn test-not)))
+                    (declare (function test-not))
+                    (lambda (x) (not (funcall test-not item x)))))
+        (t (lambda (x) (eql item x)))))
+
+(defun %pred-matcher (pred negate)
+  (let ((pred (ensure-fn pred)))
+    (declare (function pred))
+    (if negate
+        (lambda (x) (not (funcall pred x)))
+        pred)))
+
+(defun %find-core (match key seq start end from-end)
+  (declare (function match))
+  (let ((key (and key (ensure-fn key))) (res nil) (idx nil) (found nil)
+        (stop-first (or (not from-end) (%reverse-scan-p seq from-end))))
+    (flet ((visit (x i)
+             (when (funcall match (if key (funcall (the function key) x) x))
+               (setq res x idx i found t)
+               stop-first)))
+      (declare (dynamic-extent #'visit))
+      (%scan seq start end from-end nil #'visit))
+    (values res found idx)))
+
+(defun %count-core (match key seq start end)
+  (declare (function match))
+  (let ((key (and key (ensure-fn key))) (n 0))
+    (declare (fixnum n))
+    (flet ((visit (x i)
+             (declare (ignore i))
+             (when (funcall match (if key (funcall (the function key) x) x)) (incf n))
+             nil))
+      (declare (dynamic-extent #'visit))
+      (%scan seq start end nil t #'visit))
+    n))
+
+(defun find (item seq &key key test test-not (start 0) end from-end)
+  "Like CL:FIND, but SEQ may be any iterable.  Returns (values element found-p),
+so a found NIL can be told from a miss.  With :FROM-END on an iterator the whole
+iterator is scanned and the last match kept."
+  (multiple-value-bind (x found)
+      (%find-core (%item-matcher item test test-not) key seq start end from-end)
+    (values x found)))
+
+(defun find-if (pred seq &key key (start 0) end from-end)
+  "Like CL:FIND-IF, but SEQ may be any iterable.  Returns (values element found-p)."
+  (multiple-value-bind (x found) (%find-core (%pred-matcher pred nil) key seq start end from-end)
+    (values x found)))
+
+(defun find-if-not (pred seq &key key (start 0) end from-end)
+  "Like CL:FIND-IF-NOT, but SEQ may be any iterable.  Returns (values element found-p)."
+  (multiple-value-bind (x found) (%find-core (%pred-matcher pred t) key seq start end from-end)
+    (values x found)))
+
+(defun position (item seq &key key test test-not (start 0) end from-end)
+  "Like CL:POSITION, but SEQ may be any iterable.  The index is relative to the
+start of SEQ, not to :START."
+  (nth-value 2 (%find-core (%item-matcher item test test-not) key seq start end from-end)))
+
+(defun position-if (pred seq &key key (start 0) end from-end)
+  "Like CL:POSITION-IF, but SEQ may be any iterable.  The index is relative to the
+start of SEQ, not to :START."
+  (nth-value 2 (%find-core (%pred-matcher pred nil) key seq start end from-end)))
+
+(defun position-if-not (pred seq &key key (start 0) end from-end)
+  "Like CL:POSITION-IF-NOT, but SEQ may be any iterable.  The index is relative to
+the start of SEQ, not to :START."
+  (nth-value 2 (%find-core (%pred-matcher pred t) key seq start end from-end)))
+
+(defun count (item seq &key key test test-not (start 0) end from-end)
+  "Like CL:COUNT, but SEQ may be any iterable (:FROM-END is accepted and has no effect)."
+  (declare (ignore from-end))
+  (%count-core (%item-matcher item test test-not) key seq start end))
+
+(defun count-if (pred seq &key key (start 0) end from-end)
+  "Like CL:COUNT-IF, but SEQ may be any iterable (:FROM-END is accepted and has no effect)."
+  (declare (ignore from-end))
+  (%count-core (%pred-matcher pred nil) key seq start end))
+
+(defun count-if-not (pred seq &key key (start 0) end from-end)
+  "Like CL:COUNT-IF-NOT, but SEQ may be any iterable (:FROM-END is accepted and has no effect)."
+  (declare (ignore from-end))
+  (%count-core (%pred-matcher pred t) key seq start end))
+
+(defun reduce (f seq &key key from-end (start 0) end (initial-value nil iv-p))
+  "Like CL:REDUCE, but SEQ may be any iterable.  :KEY is applied to the elements
+\(not to :INITIAL-VALUE).  An empty range without :INITIAL-VALUE returns (F).
+:FROM-END on an iterator (or other non-list, non-vector iterable) first collects
+the range into a vector, which takes O(n) memory."
+  (let* ((f (ensure-fn f))
+         (key (and key (ensure-fn key)))
+         (s (%check-index start))
+         (e (%window-end seq s end t))
+         (src (iter seq)))
+    (declare (function f) (fixnum s e))
+    (when (or (> s 0) (< e most-positive-fixnum))
+      (setq src (take (- e s) (skip s src))))
+    (if from-end
+        (let* ((v (collect-simple-vector src)) (i (1- (length v))) (acc nil))
+          (declare (simple-vector v) (fixnum i))
+          (flet ((kx (x) (if key (funcall (the function key) x) x)))
+            (cond (iv-p (setq acc initial-value))
+                  ((< i 0) (return-from reduce (funcall f)))
+                  (t (setq acc (kx (svref v i))) (decf i)))
+            (loop while (>= i 0)
+                  do (setq acc (funcall f (kx (svref v i)) acc)) (decf i))
+            acc))
+        (let ((acc initial-value) (found iv-p))
+          (if key
+              (%do-fold (x src)
+                (let ((kx (funcall (the function key) x)))
+                  (if found (setq acc (funcall f acc kx)) (setq acc kx found t))))
+              (%do-fold (x src)
+                (if found (setq acc (funcall f acc x)) (setq acc x found t))))
+          (if found acc (funcall f))))))
+
+(defun map (result-type f seq &rest seqs)
+  "Like CL:MAP, but the sequences may be any iterables.  RESULT-TYPE NIL calls F
+for effect and returns NIL; SEQ:ITERATOR returns a lazy iterator (see MAPPING);
+any other type is built eagerly by COLLECT (LIST, VECTOR, SIMPLE-VECTOR, STRING or
+a sequence type specifier).  Stops at the shortest input."
+  (declare (notinline for-each collect))
+  (cond ((null result-type)
+         (for-each #'identity (apply #'mapping f seq seqs))
+         nil)
+        ((eq result-type 'iterator) (apply #'mapping f seq seqs))
+        (t (collect (apply #'mapping f seq seqs) result-type))))
 (defun any (pred it)
   "T when some element of IT satisfies PRED (stops at the first), else NIL."
   (let ((p (ensure-fn pred)) (src (iter it)))
@@ -140,12 +324,12 @@ numeric comparison BETTER; the first wins ties.  Returns (values x ok)."
           (setf best x best-key kx found t))))
     (if found (values best t) (values nil nil))))
 
-(defun min (it &key key)
+(defun minimum (it &key key)
   "Element of IT with the smallest KEY (default: itself) under numeric <;
 returns (values x ok), ok being NIL for an empty IT."
   (extremum key it #'<))
 
-(defun max (it &key key)
+(defun maximum (it &key key)
   "Element of IT with the largest KEY (default: itself) under numeric >;
 returns (values x ok), ok being NIL for an empty IT."
   (extremum key it #'>))
@@ -158,7 +342,7 @@ returns (values x ok), ok being NIL for an empty IT."
   "Element of IT maximising the key function F under >; (values x ok)."
   (extremum f it #'>))
 
-(defun last (it)
+(defun last-elt (it)
   "The last element of IT: (values x t), or (values nil nil) when empty."
   (let ((src (iter it)) (last nil) (found nil))
     (%do-fold (x src) (setf last x found t))

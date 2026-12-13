@@ -289,7 +289,7 @@ lets the element through, and yields it."
               ,test)
            ,x))))
 
-(define-fusion-source map (done f it &rest its)
+(define-fusion-source mapping (done f it &rest its)
   (multiple-value-bind (fb fd call) (fusion-fn-call f)
     (let ((bs fb) (ds fd) (ns '()))
       (dolist (s (cons it its))
@@ -337,7 +337,7 @@ lets the element through, and yields it."
                   (let ((x (gensym "X")))
                     `(let ((,x ,n)) (if ,(funcall call x) ,x (go ,done))))))))
 
-(define-fusion-source inspect (done f it)
+(define-fusion-source tap (done f it)
   (multiple-value-bind (fb fd call) (fusion-fn-call f)
     (wrap-child it done fb fd
                 (lambda (n)
@@ -417,6 +417,57 @@ lets the element through, and yields it."
                       ,out)
                    ,x)))))
 
+;;; (map 'seq:iterator f ...) is MAPPING; any other result type is a runtime value.
+
+(define-fusion-source map (done result-type f it &rest its)
+  (if (and (consp result-type) (eq (car result-type) 'quote) (eq (second result-type) 'iterator)
+           (null (cddr result-type)))
+      (funcall (first (gethash 'mapping *fusion-sources*)) done (list* f it its))
+      (expand-unknown `(map ,result-type ,f ,it ,@its) done t)))
+
+;;; Bounding indices (:start/:end) of CL-style consumers.  (%WINDOW seq start end
+;;; ss strict) is START and END (variables or constants, bound after SEQ) applied to
+;;; SEQ.  SS is bound to the checked start, so a consumer can add it to an index.
+
+(define-fusion-source %window (done seq sv ev ss strict)
+  (let ((idx (gensym "IDX")) (e (gensym "E")) (x (gensym "X")) (again (gensym "AGAIN"))
+        (out (gensym "OUT")) (exh (gensym "EXH")))
+    (if (fusion-recognize seq)
+        ;; A literal chain is an iterator: no length to check against.
+        (multiple-value-bind (b d n) (let ((*fusion-outer* nil)) (fusion-expand seq done))
+          (fusion-defer ss `(%check-index ,sv) 'fixnum)
+          (fusion-defer e `(%window-end :chain ,ss ,ev ,strict) 'fixnum)
+          (fusion-defer idx 0 'fixnum)
+          (values b d
+                  `(let ((,x nil))
+                     (tagbody
+                      ,again
+                        (when (>= ,idx ,e) (go ,done))
+                        (setq ,x ,n)
+                        (setq ,idx (1+ ,idx))
+                        (when (<= ,idx ,ss) (go ,again)))
+                     ,x)))
+        (let ((sq (gensym "SQ")) (need (gensym "NEED")))
+          (fusion-defer ss `(%check-index ,sv) 'fixnum)
+          (fusion-defer e `(%window-end ,sq ,ss ,ev ,strict) 'fixnum)
+          (fusion-defer need `(%window-need ,sq ,ss ,ev ,strict) 'fixnum)
+          (fusion-defer idx 0 'fixnum)
+          (multiple-value-bind (b d n) (let ((*fusion-outer* nil)) (fusion-expand sq exh))
+            (values `((,sq ,seq) ,@b) d
+                    `(let ((,x nil))
+                       (tagbody
+                        ,again
+                          (when (>= ,idx ,e) (go ,done))
+                          (setq ,x ,n)
+                          (setq ,idx (1+ ,idx))
+                          (when (<= ,idx ,ss) (go ,again))
+                          (go ,out)
+                        ,exh
+                          (when (< ,idx ,need) (%bounds-error ,sq ,sv ,ev))
+                          (go ,done)
+                        ,out)
+                       ,x)))))))
+
 ;;; Consumers
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
@@ -468,26 +519,105 @@ and returns the form that runs the loop.  Returns NIL unless SRC is a fusable ch
                                        (go ,top) ,done)
                                     ,acc))))))
 
-(define-fusion-consumer reduce (f it &rest keys)
-  (when (or (null keys) (and (eq (first keys) :initial-value) (= (length keys) 2)))
-    (multiple-value-bind (fb fd call) (fusion-fn-call f)
-      (let ((acc (gensym "ACC")) (have (gensym "HAVE")) (x (gensym "X")) (iv (gensym "IV")))
-        (fuse-loop it :pre fb :post (if keys `((,iv ,(second keys))) '()) :decls fd
-                      :body (fuse-body (n top done)
-                              (if keys
-                                  `(let ((,acc ,iv))
-                                     (tagbody ,top
-                                        (let ((,x ,n)) (setq ,acc ,(funcall call acc x)))
-                                        (go ,top) ,done)
-                                     ,acc)
-                                  `(let ((,acc nil) (,have nil))
-                                     (tagbody ,top
-                                        (let ((,x ,n))
-                                          (if ,have
-                                              (setq ,acc ,(funcall call acc x))
-                                              (setq ,acc ,x ,have t)))
-                                        (go ,top) ,done)
-                                     (if ,have ,acc ,(funcall call))))))))))
+;;; CL-style keyword arguments.  A consumer fuses only when every keyword is a
+;;; literal keyword that is allowed for it and appears once, and :from-end is a
+;;; literal T or NIL; otherwise it declines and the function runs.
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun literal-boolean (form)
+    "(values value known-p) for the literal booleans T, NIL, 'T and 'NIL."
+    (cond ((member form '(t nil)) (values form t))
+          ((and (consp form) (eq (car form) 'quote) (member (second form) '(t nil)))
+           (values (second form) t))
+          (t (values nil nil))))
+
+  (defun cl-keys (keys allowed)
+    "Parse the keyword arguments KEYS of a CL-style call.  Returns (values PARSED
+FROM-END OK): PARSED is a list of (keyword form) in written order without
+:FROM-END, whose literal boolean value is FROM-END.  OK is NIL (decline) unless
+every keyword is in ALLOWED and unique, :FROM-END is a literal boolean and
+:TEST and :TEST-NOT are not both given."
+    (let ((seen '()) (parsed '()) (from-end nil))
+      (loop
+        (when (null keys) (return))
+        (unless (and (consp (cdr keys)) (member (first keys) allowed)
+                     (not (member (first keys) seen)))
+          (return-from cl-keys (values nil nil nil)))
+        (push (first keys) seen)
+        (if (eq (first keys) :from-end)
+            (multiple-value-bind (v known) (literal-boolean (second keys))
+              (unless known (return-from cl-keys (values nil nil nil)))
+              (setf from-end v))
+            (push (list (first keys) (second keys)) parsed))
+        (setf keys (cddr keys)))
+      (when (and (member :test seen) (member :test-not seen)
+                 (notany (lambda (k) (null (second (assoc k parsed)))) '(:test :test-not)))
+        (return-from cl-keys (values nil nil nil)))
+      (values (nreverse parsed) from-end t)))
+
+  (defun fusion-test-call (f negate)
+    "Like FUSION-FN-CALL for a :TEST/:TEST-NOT argument F, where a runtime NIL
+means EQL.  CALLER takes the item and the (keyed) element."
+    (flet ((wrap (form) (if negate `(not ,form) form)))
+      (cond ((null f) (values nil nil (lambda (item x) `(eql ,item ,x))))
+            ((and (consp f) (member (car f) '(lambda function)))
+             (multiple-value-bind (b d call) (fusion-fn-call f)
+               (values b d (lambda (item x) (wrap (funcall call item x))))))
+            (t (let ((v (gensym "TEST")))
+                 (values `((,v (%fn-or-nil ,f))) `((type (or null function) ,v))
+                         (lambda (item x)
+                           `(if ,v ,(wrap `(funcall ,v ,item ,x)) (eql ,item ,x)))))))))
+
+  (defun cl-key-plan (parsed seq strict)
+    "Bind the keyword arguments PARSED (see CL-KEYS), in written order.  Returns a
+plist: :POST bindings, :DECLS, :KEY (element form -> keyed form), :TEST (item and
+keyed form -> test form), :SOURCE (SEQ, wrapped in %WINDOW when :START or :END is
+given), :SS (the variable holding the checked start, or NIL), :IV (the variable
+holding :INITIAL-VALUE, or NIL)."
+    (let ((post '()) (decls '()) (key (lambda (x) x)) (test nil)
+          (sv nil) (ev nil) (iv nil) (ss (gensym "SS")))
+      (dolist (kw parsed)
+        (destructuring-bind (k form) kw
+          (ecase k
+            (:key (multiple-value-bind (b d call) (fusion-fn-call form :nullable t)
+                    (setf post (append post b) decls (append decls d) key call)))
+            ((:test :test-not)
+             (multiple-value-bind (b d call) (fusion-test-call form (eq k :test-not))
+               (setf post (append post b) decls (append decls d))
+               (when (or (null test) form) (setf test call))))
+            (:start (setf sv (gensym "START") post (append post `((,sv ,form)))))
+            (:end (setf ev (gensym "END") post (append post `((,ev ,form)))))
+            (:initial-value (setf iv (gensym "IV") post (append post `((,iv ,form))))))))
+      (list :post post :decls decls :key key
+            :test (or test (nth-value 2 (fusion-test-call nil nil)))
+            :source (if (or sv ev) `(%window ,seq ,(or sv 0) ,ev ,ss ,strict) seq)
+            :ss (and (or sv ev) ss) :iv iv))))
+
+(define-fusion-consumer reduce (f seq &rest keys)
+  (multiple-value-bind (parsed from-end ok)
+      (cl-keys keys '(:key :start :end :initial-value :from-end))
+    (when (and ok (not from-end))
+      (multiple-value-bind (fb fd call) (fusion-fn-call f)
+        (let* ((plan (cl-key-plan parsed seq t))
+               (key (getf plan :key)) (iv (getf plan :iv))
+               (acc (gensym "ACC")) (have (gensym "HAVE")) (x (gensym "X")))
+          (fuse-loop (getf plan :source) :pre fb :post (getf plan :post)
+                                         :decls (append fd (getf plan :decls))
+            :body (fuse-body (n top done)
+                    (if iv
+                        `(let ((,acc ,iv))
+                           (tagbody ,top
+                              (let ((,x ,n)) (setq ,acc ,(funcall call acc (funcall key x))))
+                              (go ,top) ,done)
+                           ,acc)
+                        `(let ((,acc nil) (,have nil))
+                           (tagbody ,top
+                              (let ((,x ,n))
+                                (if ,have
+                                    (setq ,acc ,(funcall call acc (funcall key x)))
+                                    (setq ,acc ,(funcall key x) ,have t)))
+                              (go ,top) ,done)
+                           (if ,have ,acc ,(funcall call)))))))))))
 
 (define-fusion-consumer for-each (f it)
   (multiple-value-bind (fb fd call) (fusion-fn-call f)
@@ -575,7 +705,7 @@ constant non-numbers do not make the compiler emit type-conflict warnings)."
                                      (go ,top) ,done)
                                   ,acc)))))
 
-(define-fusion-consumer count (it)
+(define-fusion-consumer size (it)
   (let ((c (gensym "C")) (x (gensym "X")))
     (fuse-loop it :pre `((,c 0)) :decls `((type fixnum ,c))
                   :body (fuse-body (n top done)
@@ -584,32 +714,74 @@ constant non-numbers do not make the compiler emit type-conflict warnings)."
                                      (go ,top) ,done)
                                   ,c)))))
 
-(define-fusion-consumer find (pred it)
-  (multiple-value-bind (fb fd call) (fusion-fn-call pred)
-    (let ((res (gensym "RES")) (found (gensym "FOUND")) (x (gensym "X")))
-      (fuse-loop it :pre `(,@fb (,res nil) (,found nil)) :decls fd
-                    :body (fuse-body (n top done)
-                            `(progn (tagbody ,top
-                                       (let ((,x ,n))
-                                         (when ,(funcall call x)
-                                           (setq ,res ,x ,found t)
-                                           (go ,done)))
-                                       (go ,top) ,done)
-                                    (values ,res ,found)))))))
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun fuse-search (kind sense head seq keys)
+    "The fused FIND, POSITION or COUNT (KIND) with the item or predicate form HEAD.
+SENSE is :ITEM (HEAD is an item, with :TEST/:TEST-NOT), :IF or :IF-NOT.
+Returns NIL (decline) for keywords that cannot be fused."
+    (multiple-value-bind (parsed from-end ok)
+        (cl-keys keys (if (eq sense :item)
+                          '(:key :test :test-not :start :end :from-end)
+                          '(:key :start :end :from-end)))
+      (when ok
+        (let ((iv (gensym "ITEM")) (pre '()) (decls '()) (call nil))
+          (if (eq sense :item)
+              (setf pre `((,iv ,head)))
+              (multiple-value-bind (b d c) (fusion-fn-call head)
+                (setf pre b decls d call c)))
+          (let* ((plan (cl-key-plan parsed seq (or from-end (eq kind :count))))
+                 (key (getf plan :key)) (ss (getf plan :ss))
+                 (res (gensym "RES")) (found (gensym "FOUND")) (i (gensym "I"))
+                 (x (gensym "X")) (kx (gensym "KX"))
+                 (stop (not (or from-end (eq kind :count)))))
+            (flet ((loop-form (n top done hit finish)
+                     `(progn (tagbody ,top
+                                (let* ((,x ,n) (,kx ,(funcall key x)))
+                                  (declare (ignorable ,kx))
+                                  (when ,(ecase sense
+                                           (:item (funcall (getf plan :test) iv kx))
+                                           (:if (funcall call kx))
+                                           (:if-not `(not ,(funcall call kx))))
+                                    ,hit
+                                    ,@(when stop `((go ,done)))))
+                                (setq ,i (1+ ,i))
+                                (go ,top) ,done)
+                             ,finish)))
+              (fuse-loop (getf plan :source)
+                         :pre `(,@pre (,res ,(if (eq kind :count) 0 nil)) (,found nil) (,i 0))
+                         :post (getf plan :post)
+                         :decls `((type fixnum ,i) ,@(and (eq kind :count) `((type fixnum ,res)))
+                                  (ignorable ,found ,i) ,@decls ,@(getf plan :decls))
+                         :body (fuse-body (n top done)
+                                 (ecase kind
+                                   (:find (loop-form n top done `(setq ,res ,x ,found t)
+                                                     `(values ,res ,found)))
+                                   (:position (loop-form n top done `(setq ,res ,i ,found t)
+                                                         `(and ,found ,(if ss `(+ ,res ,ss) res))))
+                                   (:count (loop-form n top done `(setq ,res (1+ ,res)) res))))))))))))
 
-(define-fusion-consumer position (pred it)
-  (multiple-value-bind (fb fd call) (fusion-fn-call pred)
-    (let ((res (gensym "RES")) (i (gensym "I")) (x (gensym "X")))
-      (fuse-loop it :pre `(,@fb (,res nil) (,i 0)) :decls `((type fixnum ,i) ,@fd)
-                    :body (fuse-body (n top done)
-                            `(progn (tagbody ,top
-                                       (let ((,x ,n))
-                                         (when ,(funcall call x)
-                                           (setq ,res ,i)
-                                           (go ,done))
-                                         (setq ,i (1+ ,i)))
-                                       (go ,top) ,done)
-                                    ,res))))))
+(define-fusion-consumer find (item seq &rest keys) (fuse-search :find :item item seq keys))
+(define-fusion-consumer find-if (pred seq &rest keys) (fuse-search :find :if pred seq keys))
+(define-fusion-consumer find-if-not (pred seq &rest keys) (fuse-search :find :if-not pred seq keys))
+(define-fusion-consumer position (item seq &rest keys) (fuse-search :position :item item seq keys))
+(define-fusion-consumer position-if (pred seq &rest keys) (fuse-search :position :if pred seq keys))
+(define-fusion-consumer position-if-not (pred seq &rest keys)
+  (fuse-search :position :if-not pred seq keys))
+(define-fusion-consumer count (item seq &rest keys) (fuse-search :count :item item seq keys))
+(define-fusion-consumer count-if (pred seq &rest keys) (fuse-search :count :if pred seq keys))
+(define-fusion-consumer count-if-not (pred seq &rest keys) (fuse-search :count :if-not pred seq keys))
+
+;;; (map 'list f xs ...) is a COLLECT over MAPPING.
+(define-fusion-consumer map (type f seq &rest seqs)
+  (let ((ty (cond ((null type) :nil)
+                  ((and (consp type) (eq (car type) 'quote) (null (cddr type))
+                        (member (second type) '(nil iterator list vector simple-vector string)))
+                   (or (second type) :nil)))))
+    (case ty
+      ((nil) nil)
+      (:nil `(for-each #'identity (mapping ,f ,seq ,@seqs)))
+      (iterator `(mapping ,f ,seq ,@seqs))
+      (t `(collect (mapping ,f ,seq ,@seqs) ',ty)))))
 
 (define-fusion-consumer any (pred it)
   (multiple-value-bind (fb fd call) (fusion-fn-call pred)
@@ -650,10 +822,10 @@ constant non-numbers do not make the compiler emit type-conflict warnings)."
                                       (go ,top) ,done)
                                    (if ,found (values ,best t) (values nil nil))))))))))
 
-(define-fusion-consumer min (it &rest keys) (fuse-extremum it keys '<))
-(define-fusion-consumer max (it &rest keys) (fuse-extremum it keys '>))
+(define-fusion-consumer minimum (it &rest keys) (fuse-extremum it keys '<))
+(define-fusion-consumer maximum (it &rest keys) (fuse-extremum it keys '>))
 
-(define-fusion-consumer last (it)
+(define-fusion-consumer last-elt (it)
   (let ((res (gensym "RES")) (found (gensym "FOUND")) (x (gensym "X")))
     (fuse-loop it :pre `((,res nil) (,found nil))
                   :body (fuse-body (n top done)
@@ -683,8 +855,9 @@ constant non-numbers do not make the compiler emit type-conflict warnings)."
                                (declare (ignore args))
                                (or (fusion-expand-consumer form env) form)))
                           names))))
-  (define-compiler-macros fold reduce for-each collect sum product count find position
-    any all min max last nth))
+  (define-compiler-macros fold reduce for-each collect sum product size
+    find find-if find-if-not position position-if position-if-not
+    count count-if count-if-not any all minimum maximum last-elt nth map))
 
 ;;; do-iter and ->>
 

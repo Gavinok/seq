@@ -12,15 +12,15 @@
   (let ((i -1)) (it:from-fn (lambda () (values (incf i) t)))))
 
 (test map-tests
-  (check-iterable (lambda () (it:map #'1+ (it:range 5))) '(1 2 3 4 5))
-  (check-iterable (lambda () (it:map #'+ '(1 2 3 4) (it:range 10) #(10 20 30 40 50))) '(11 23 35 47))
-  (check-iterable (lambda () (it:map #'1+ nil)) '())
-  (check-iterable (lambda () (it:map #'1+ (sp '(1 2 3 4)))) '(2 3 4 5) :single-pass t)
-  (check-iterable (lambda () (it:map #'+ (sp '(1 2 3)) '(10 20 30))) '(11 22 33) :single-pass t)
-  (check-prefix (lambda () (it:map #'1+ (it:range))) '(1 2 3))
-  (is (equal '(5 5) (hint (it:map #'1+ (it:range 5)))))
-  (is (equal '(3 3) (hint (it:map #'+ (it:range) '(1 2 3)))))
-  (is (= 3 (counting (n) (take-list 3 (it:map (lambda (x) (funcall n) x) (it:range)))))))
+  (check-iterable (lambda () (it:mapping #'1+ (it:range 5))) '(1 2 3 4 5))
+  (check-iterable (lambda () (it:mapping #'+ '(1 2 3 4) (it:range 10) #(10 20 30 40 50))) '(11 23 35 47))
+  (check-iterable (lambda () (it:mapping #'1+ nil)) '())
+  (check-iterable (lambda () (it:mapping #'1+ (sp '(1 2 3 4)))) '(2 3 4 5) :single-pass t)
+  (check-iterable (lambda () (it:mapping #'+ (sp '(1 2 3)) '(10 20 30))) '(11 22 33) :single-pass t)
+  (check-prefix (lambda () (it:mapping #'1+ (it:range))) '(1 2 3))
+  (is (equal '(5 5) (hint (it:mapping #'1+ (it:range 5)))))
+  (is (equal '(3 3) (hint (it:mapping #'+ (it:range) '(1 2 3)))))
+  (is (= 3 (counting (n) (take-list 3 (it:mapping (lambda (x) (funcall n) x) (it:range)))))))
 
 (test filter-tests
   (check-iterable (lambda () (it:filter #'evenp (it:range 10))) '(0 2 4 6 8))
@@ -65,8 +65,8 @@
   (is (equal '(3 3) (hint (it:take 5 '(1 2 3)))))
   (is (equal '(2 2) (hint (it:take 2 (it:repeat 0)))))
   ;; never pulls beyond n
-  (is (= 3 (counting (n) (it:collect (it:take 3 (it:map (lambda (x) (funcall n) x) (it:range)))))))
-  (is (= 0 (counting (n) (it:collect (it:take 0 (it:map (lambda (x) (funcall n) x) (it:range)))))))
+  (is (= 3 (counting (n) (it:collect (it:take 3 (it:mapping (lambda (x) (funcall n) x) (it:range)))))))
+  (is (= 0 (counting (n) (it:collect (it:take 0 (it:mapping (lambda (x) (funcall n) x) (it:range)))))))
   (signals error (it:take -1 '(1))))
 
 (test take-while-tests
@@ -87,8 +87,8 @@
   (is (equal '(3 3) (hint (it:skip 2 (it:range 5)))))
   (is (equal '(0 0) (hint (it:skip 9 (it:range 5)))))
   ;; lazy: nothing is pulled until first use
-  (is (= 0 (counting (n) (it:skip 2 (it:map (lambda (x) (funcall n) x) (it:range))))))
-  (is (= 3 (counting (n) (take-list 1 (it:skip 2 (it:map (lambda (x) (funcall n) x) (it:range))))))))
+  (is (= 0 (counting (n) (it:skip 2 (it:mapping (lambda (x) (funcall n) x) (it:range))))))
+  (is (= 3 (counting (n) (take-list 1 (it:skip 2 (it:mapping (lambda (x) (funcall n) x) (it:range))))))))
 
 (test skip-while-tests
   (check-iterable (lambda () (it:skip-while (lambda (x) (< x 3)) (it:range 6))) '(3 4 5))
@@ -124,7 +124,7 @@
   (is (equal '(7 7) (hint (it:chain '(1 2) (it:range 5)))))
   (is (null (second (hint (it:chain '(1 2) (it:range))))))
   ;; later sources are not touched until reached
-  (is (= 0 (counting (n) (take-list 2 (it:chain '(1 2) (it:map (lambda (x) (funcall n) x) (it:range))))))))
+  (is (= 0 (counting (n) (take-list 2 (it:chain '(1 2) (it:mapping (lambda (x) (funcall n) x) (it:range))))))))
 
 (test zip-tests
   (check-iterable (lambda () (it:zip '(1 2 3) "abcd")) '((1 #\a) (2 #\b) (3 #\c)))
@@ -136,7 +136,7 @@
   (check-prefix (lambda () (it:zip (it:range) (it:range))) '((0 0) (1 1)))
   (is (equal '(3 3) (hint (it:zip '(1 2 3) (it:range 10)))))
   ;; later sources are not pulled once an earlier one ends
-  (is (= 2 (counting (n) (it:collect (it:zip '(1 2) (it:map (lambda (x) (funcall n) x) (it:range))))))))
+  (is (= 2 (counting (n) (it:collect (it:zip '(1 2) (it:mapping (lambda (x) (funcall n) x) (it:range))))))))
 
 (test enumerate-tests
   (check-iterable (lambda () (it:enumerate '(a b c d))) '((0 a) (1 b) (2 c) (3 d)))
@@ -162,19 +162,19 @@
   (check-iterable (lambda () (it:flatten nil)) '())
   (check-iterable (lambda () (it:flatten '(nil nil))) '())
   (check-iterable (lambda () (it:flatten (sp '((1) (2 3))))) '(1 2 3) :single-pass t)
-  (check-prefix (lambda () (it:flatten (it:map #'list (it:range)))) '(0 1 2)))
+  (check-prefix (lambda () (it:flatten (it:mapping #'list (it:range)))) '(0 1 2)))
 
 (test inspect-tests
   (let ((seen '()))
-    (check-iterable (lambda () (it:inspect (lambda (x) (push x seen)) (it:range 5))) '(0 1 2 3 4))
-    (check-iterable (lambda () (it:inspect #'identity (sp '(1 2 3)))) '(1 2 3) :single-pass t)
+    (check-iterable (lambda () (it:tap (lambda (x) (push x seen)) (it:range 5))) '(0 1 2 3 4))
+    (check-iterable (lambda () (it:tap #'identity (sp '(1 2 3)))) '(1 2 3) :single-pass t)
     (setf seen nil)
-    (let ((it (it:inspect (lambda (x) (push x seen)) (it:range))))
+    (let ((it (it:tap (lambda (x) (push x seen)) (it:range))))
       (is (null seen))
       (take-list 3 it)
       (is (equal '(2 1 0) seen))))
-  (check-prefix (lambda () (it:inspect #'identity (it:range))) '(0 1 2))
-  (is (equal '(5 5) (hint (it:inspect #'identity (it:range 5))))))
+  (check-prefix (lambda () (it:tap #'identity (it:range))) '(0 1 2))
+  (is (equal '(5 5) (hint (it:tap #'identity (it:range 5))))))
 
 (test scan-tests
   (check-iterable (lambda () (it:scan #'+ 0 (it:range 1 6))) '(1 3 6 10 15))
@@ -195,7 +195,7 @@
   (check-iterable (lambda () (it:chunks 2 (sp '(1 2 3)))) '((1 2) (3)) :single-pass t)
   (check-prefix (lambda () (it:chunks 3 (it:range))) '((0 1 2) (3 4 5)))
   (is (equal '(3 3) (hint (it:chunks 2 (it:range 5)))))
-  (is (= 2 (counting (n) (take-list 1 (it:chunks 2 (it:map (lambda (x) (funcall n) x) (it:range)))))))
+  (is (= 2 (counting (n) (take-list 1 (it:chunks 2 (it:mapping (lambda (x) (funcall n) x) (it:range)))))))
   (signals error (it:chunks 0 '(1))))
 
 (test windows-tests
@@ -209,7 +209,7 @@
   (check-prefix (lambda () (it:windows 3 (it:range))) '((0 1 2) (1 2 3)))
   (is (equal '(4 4) (hint (it:windows 2 (it:range 5)))))
   (is (equal '(0 0) (hint (it:windows 9 (it:range 5)))))
-  (is (= 3 (counting (n) (take-list 1 (it:windows 3 (it:map (lambda (x) (funcall n) x) (it:range)))))))
+  (is (= 3 (counting (n) (take-list 1 (it:windows 3 (it:mapping (lambda (x) (funcall n) x) (it:range)))))))
   (signals error (it:windows 0 '(1))))
 
 (test cycle-tests
@@ -226,7 +226,7 @@
   (is (equal '(0 0) (hint (it:cycle nil))))
   (is (equal '(0 nil) (hint (it:cycle '(1)))))
   ;; a re-iterable source is replayed by reopening, not buffered
-  (is (= 6 (counting (n) (take-list 6 (it:cycle (it:map (lambda (x) (funcall n) x) '(1 2)))))))
+  (is (= 6 (counting (n) (take-list 6 (it:cycle (it:mapping (lambda (x) (funcall n) x) '(1 2)))))))
   ;; a single-pass source is read once
   (let ((pulls 0))
     (take-list 10 (it:cycle (let ((i 0))
@@ -248,17 +248,17 @@
   (check-iterable (lambda () (it:dedup '(1 1 1))) '(1))
   (check-iterable (lambda () (it:dedup '(nil nil))) '(nil))
   (check-iterable (lambda () (it:dedup (sp '(1 1 2 2 3)))) '(1 2 3) :single-pass t)
-  (check-prefix (lambda () (it:dedup (it:map (lambda (x) (floor x 2)) (it:range)))) '(0 1 2))
+  (check-prefix (lambda () (it:dedup (it:mapping (lambda (x) (floor x 2)) (it:range)))) '(0 1 2))
   (is (equal '(0 5) (hint (it:dedup (it:range 5))))))
 
 (test single-pass-infinite-adapters
   ;; adapters over an infinite single-pass source stay lazy
-  (is (equal '(1 2 3) (take-list 3 (it:map #'1+ (sp-nat)))))
+  (is (equal '(1 2 3) (take-list 3 (it:mapping #'1+ (sp-nat)))))
   (is (equal '(0 2 4) (take-list 3 (it:filter #'evenp (sp-nat)))))
   (is (equal '((0 1) (1 2)) (take-list 2 (it:windows 2 (sp-nat)))))
   (is (equal '(0 0 1 1) (take-list 4 (it:flat-map (lambda (x) (list x x)) (sp-nat)))))
   (signals it:single-pass-error
-    (let ((it (it:map #'1+ (sp '(1 2)))))
+    (let ((it (it:mapping #'1+ (sp '(1 2)))))
       (it:collect it)
       (it:collect it))))
 
@@ -281,17 +281,17 @@
       (is (equal first (next-list it))))))
 
 (test composed-chains
-  (let ((it (it:map #'1+ (it:filter #'evenp (it:take 100 (it:range))))))
+  (let ((it (it:mapping #'1+ (it:filter #'evenp (it:take 100 (it:range))))))
     (is (equal '(1 3 5) (take-list 3 it)))
     (is (= 50 (length (fold-list it)))))
-  (is (equal '(1 3 5) (it:collect (it:take 3 (it:map #'1+ (it:filter #'evenp (it:range))))))))
+  (is (equal '(1 3 5) (it:collect (it:take 3 (it:mapping #'1+ (it:filter #'evenp (it:range))))))))
 
 (test single-pass-propagates-through-adapters
-  (is (it::single-pass-p (it:map #'1+ (sp '(1 2)))))
+  (is (it::single-pass-p (it:mapping #'1+ (sp '(1 2)))))
   (is (it::single-pass-p (it:chain '(1) (sp '(2)))))
   (is (not (it::single-pass-p (it:zip '(1) (it:range 3)))))
   ;; CYCLE buffers when a single-pass source sits below another adapter.
-  (is (equal '(2 3 4 2 3 4 2) (it:collect (it:take 7 (it:cycle (it:map #'1+ (sp '(1 2 3))))))))
+  (is (equal '(2 3 4 2 3 4 2) (it:collect (it:take 7 (it:cycle (it:mapping #'1+ (sp '(1 2 3))))))))
   (is (equal '(2 3 2 3 2) (take-list 5 (it:cycle (it:filter #'plusp (sp '(2 3)))))))
   ;; LENGTH refuses instead of counting (and so consuming) the source.
   (let ((it (it:filter #'oddp (sp '(1 2 3)))))

@@ -50,8 +50,40 @@
     (signals* sb-sequence:protocol-unimplemented (length g))
     (is (equal '(0 1) (lst g)))))
 
+(test elt-and-iterator-copy
+  (is (eql 1 (elt (it:range 3) 1)))
+  (is (eql 7 (elt (it:range) 7)))
+  (is (eql 4 (elt (it:filter #'evenp (it:range 10)) 2)))
+  (let ((i (it:mapping #'1+ '(1 2 3))))
+    (is (eql 4 (elt i 2)))
+    (is (eql 2 (elt i 0))))
+  (signals* sb-kernel:index-too-large-error (elt (it:range 3) 3))
+  (signals* type-error (elt (it:range 3) 3))
+  (signals* type-error (elt (it:range 3) (sink -1)))
+  (let ((g (gen 3)))
+    (signals* sb-sequence:protocol-unimplemented (elt g 0))
+    (is (equal '(0 1 2) (lst g))))
+  ;; iterator-copy forks a traversal at its position
+  (let ((i (it:range 2 10)))
+    (sb-sequence:with-sequence-iterator (s limit from-end step endp elt nil index copy) (i :start 1)
+      (setf s (funcall step i s from-end))
+      (let ((c (funcall copy i s)))
+        (is (eql 4 (funcall elt i c)))
+        (is (eql 2 (funcall index i c)))
+        (setf c (funcall step i c from-end))
+        (is (eql 5 (funcall elt i c)))
+        (is (eql 4 (funcall elt i s)))
+        (is (not (funcall endp i c limit from-end))))))
+  (let ((i (it:range 5)))
+    (let ((s (sb-sequence:make-simple-sequence-iterator i)))
+      (sb-sequence:iterator-step i s nil)
+      (let ((c (sb-sequence:iterator-copy i s)))
+        (is (eql 1 (sb-sequence:iterator-element i c)))
+        (is (eql 1 (sb-sequence:iterator-index i c))))))
+  (let* ((g (gen 3)) (s (sb-sequence:make-simple-sequence-iterator g)))
+    (signals* sb-sequence:protocol-unimplemented (sb-sequence:iterator-copy g s))))
+
 (test unsupported-operations
-  (signals* sb-sequence:protocol-unimplemented (elt (it:range 3) 1))
   (signals* sb-sequence:protocol-unimplemented (setf (elt (it:range 3) 1) 0))
   (signals* sb-sequence:protocol-unimplemented (fill (it:range 3) 0))
   (signals* sb-sequence:protocol-unimplemented (replace (it:range 3) '(1 2)))
@@ -218,7 +250,7 @@
     (is (equalp #(0 1 2) (coerce (it:range 3) 'vector)))
     (is (equalp #(0 1 2) (coerce (it:range 3) 'simple-vector)))
     (is (equal '(0 2 4 6) (coerce (inexact 8) 'list)))
-    (is (equal "abc" (coerce (it:map #'identity "abc") 'string)))
+    (is (equal "abc" (coerce (it:mapping #'identity "abc") 'string)))
     (is (equalp #(0 2 4 6) (replace (make-array 4) (inexact 8))))
     ;; inexact re-iterable iterators are counted, so they coerce like any sequence
     (is (equalp #(0 2 4 6) (coerce (inexact 8) 'vector)))
@@ -328,8 +360,8 @@
 
 (test cl-reduce-matches-seq-sum
   (let ((n 100000))
-    (is (= (it:sum (it:map #'1+ (it:filter #'evenp (it:range n))))
-           (reduce #'+ (it:map #'1+ (it:filter #'evenp (it:range n))))))))
+    (is (= (it:sum (it:mapping #'1+ (it:filter #'evenp (it:range n))))
+           (reduce #'+ (it:mapping #'1+ (it:filter #'evenp (it:range n))))))))
 
 ;;; Re-iteration: the same iterator through several cl: functions
 
@@ -423,24 +455,24 @@
 
 (test cl-functions-are-lazy
   (let ((n 0))
-    (is (eql 6 (find 6 (it:map (lambda (x) (incf n) x) (it:range)))))
+    (is (eql 6 (find 6 (it:mapping (lambda (x) (incf n) x) (it:range)))))
     (is (= 7 n)))
   (let ((n 0))
-    (is (eql 3 (position 3 (it:map (lambda (x) (incf n) x) (it:range)))))
+    (is (eql 3 (position 3 (it:mapping (lambda (x) (incf n) x) (it:range)))))
     (is (= 4 n)))
   (is (= 5 (counting (n)
-             (find-if (lambda (x) (> x 3)) (it:map (lambda (x) (funcall n) x) (it:range))))))
+             (find-if (lambda (x) (> x 3)) (it:mapping (lambda (x) (funcall n) x) (it:range))))))
   (is (= 3 (counting (n)
-             (some (lambda (x) (>= x 2)) (it:map (lambda (x) (funcall n) x) (it:range))))))
+             (some (lambda (x) (>= x 2)) (it:mapping (lambda (x) (funcall n) x) (it:range))))))
   (is (= 4 (counting (n)
-             (reduce #'+ (it:map (lambda (x) (funcall n) x) (it:range)) :end 4))))
+             (reduce #'+ (it:mapping (lambda (x) (funcall n) x) (it:range)) :end 4))))
   (is (= 3 (counting (n)
              (lst (it:take 3 (remove-if #'minusp
-                                        (it:map (lambda (x) (funcall n) x) (it:range))))))))
+                                        (it:mapping (lambda (x) (funcall n) x) (it:range))))))))
   ;; building lazy results computes nothing
   (is (= 0 (counting (n)
-             (remove-if #'evenp (it:map (lambda (x) (funcall n) x) (it:range)))
-             (subseq (it:map (lambda (x) (funcall n) x) (it:range)) 3)))))
+             (remove-if #'evenp (it:mapping (lambda (x) (funcall n) x) (it:range)))
+             (subseq (it:mapping (lambda (x) (funcall n) x) (it:range)) 3)))))
 
 (test absolute-indices-with-start
   (dotimes (round 2)

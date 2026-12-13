@@ -218,6 +218,59 @@ make the smallest fix and explain it in your report.
 Until B1 is merged, tests in other streams that use an unported adapter fail with an undefined
 function; that is expected. Don't port adapters outside B1.
 
+## Phase 5: CL-compatible names (supersedes the shadowed signatures above)
+
+Every `cl:` name that `seq` shadows must be a **superset of the CL function**: on
+lists, vectors and strings, a call that is valid for `cl:` must give the same result
+(primary value) and the same errors. `seq` adds: any iterable (iterators, hash tables,
+channels) as the sequence argument, extra return values, and fusion. Names with no
+compatible CL meaning are renamed and no longer shadowed.
+
+Shadowed names, all CL-compatible:
+
+| Name | Signature | Notes |
+|---|---|---|
+| `map` | `(map result-type f seq &rest seqs)` | `result-type` `seq:iterator` returns a **lazy** iterator (fusable as a source). `nil` calls f for effect and returns nil. Any other type returns that sequence type eagerly (via `collect`); fused into one loop when the type is a constant `'list`/`'vector`/`'simple-vector`/`'string`. Stops at the shortest input, like CL. |
+| `reduce` | `(reduce f seq &key key from-end start end initial-value)` | `:key` applies to elements; `:start`/`:end` via skip/take on iterators; `:from-end` on an iterator collects into a vector first (documented O(n) memory). |
+| `find`, `find-if`, `find-if-not` | CL lambda lists (`:test :test-not :key :start :end :from-end`) | Return `(values element found-p)`; the primary value matches CL. `:from-end` on an iterator scans everything and keeps the last match (no buffer). |
+| `position`, `position-if`, `position-if-not` | CL lambda lists | Index is relative to the start of the sequence, not to `:start`, as in CL. |
+| `count`, `count-if`, `count-if-not` | CL lambda lists | `:from-end` accepted and ignored for the result, as in CL. |
+| `nth` | `(nth n seq)` | Already compatible. Returns `(values x ok)`. |
+
+Renamed (no longer shadowed; CL's own `last`, `min`, `max`, `inspect` are untouched):
+
+| Old | New | Notes |
+|---|---|---|
+| lazy `(map f it &rest its)` | `(mapping f it &rest its)` | The one-word lazy map; same semantics and fusion as before. `(map 'seq:iterator f it)` expands to it. |
+| `(count it)` (counts all) | `(size it)` | Consumes the iterator. |
+| `(min it &key key)` / `(max it &key key)` | `minimum` / `maximum` | `min-by` / `max-by` are unchanged. |
+| `(last it)` | `(last-elt it)` | Name follows alexandria's `last-elt`. Returns `(values x ok)`. |
+| `(inspect f it)` | `(tap f it)` | |
+| `(find pred it)` / `(position pred it)` | `find-if` / `position-if` | |
+
+Fusion requirements:
+- Compiler macros fuse calls whose keyword arguments are literal keywords. Any other
+  shape (keywords computed at run time, `:from-end` on reduce, odd argument lists)
+  declines to the function, so results never depend on fusion.
+- `:test`/`:key` function arguments are inlined the same way as other function
+  arguments (`fusion-fn-call`).
+- `:start`/`:end` fuse as skip/take, keeping the original indices for `position`.
+- `mapping` and `(map 'seq:iterator …)` are fusion sources. `(map 'list f xs)` etc.
+  fuse as `collect` over `mapping`.
+- `seq/conc`'s CPS macros cover the new consumer names (`find-if`, `size`, `minimum`, …).
+
+Threading: `->>` appends the iterable last, so `(->> xs (find 3))` works, but a call
+with keywords such as `(find 3 :key #'car)` cannot be threaded. Document this.
+
+Verification for phase 5:
+- A property-style test compares each shadowed function with its `cl:` counterpart on
+  lists, vectors and strings, over a grid of keyword combinations, including errors
+  (`(handler-case … (error (e) (type-of e)))`) and `:start`/`:end` edge cases.
+- The same calls on `(seq:iter list)` must give the same primary value.
+- Every renamed function keeps its old tests under the new name.
+- `./test.ros --conc` passes with no full warnings, and `./bench.ros lib` shows no
+  regression in the fused tier.
+
 ## Phases and file ownership (phases 0–4, before Phase B)
 
 Each phase lists the files its implementer owns. Don't edit files owned by another

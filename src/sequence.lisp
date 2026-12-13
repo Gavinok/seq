@@ -40,11 +40,22 @@ signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
           ((single-pass-p it)
            (unsupported it 'length
                         "it is single-pass and its size hint is not exact; use SEQ:COUNT or SEQ:COLLECT"))
-          (t (count it)))))
+          (t (size it)))))
 
 (defmethod sequence:elt ((it iterator) index)
-  (declare (ignore index))
-  (unsupported it 'elt "iterators have no random access"))
+  "The element at INDEX, found by walking a traversal: O(INDEX).  An index past
+the end signals SB-KERNEL:INDEX-TOO-LARGE-ERROR, as for a list.  A single-pass
+iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
+  (check-type index (integer 0))
+  (when (single-pass-p it)
+    (unsupported it 'elt "it is single-pass and would be consumed; use SEQ:CURSOR or SEQ:COLLECT"))
+  (let ((n 0))
+    (declare (fixnum n))
+    (%do-fold (x it)
+      (when (= n index) (return-from sequence:elt x))
+      (incf n))
+    (error 'sb-kernel:index-too-large-error
+           :datum index :expected-type `(integer 0 (,n)) :sequence it)))
 
 (defmethod (setf sequence:elt) (new (it iterator) index)
   (declare (ignore new index))
@@ -111,9 +122,10 @@ signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
     (declare (function pred))
     (lambda (x) (not (funcall pred x)))))
 
-;;; The sb-sequence iteration protocol.  Its state is (cursor . start): a
+;;; The sb-sequence iteration protocol.  Its state is (cursor start end): a
 ;;; seq:CURSOR over the window (pulled lazily, so a consumer that stops early never
-;;; over-pulls) and the window's start, so indices are absolute.
+;;; over-pulls) and the window's bounds, so indices are absolute and a copy can
+;;; open a second traversal (O(position); not for single-pass iterators).
 
 (declaim (inline pstate-cursor))
 (defun pstate-cursor (state) (the cursor (car state)))
@@ -121,9 +133,17 @@ signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
 (defun pstate-element (state) (values (peek (pstate-cursor state))))
 (defun pstate-step (state) (next (pstate-cursor state)) state)
 (defun pstate-index (state)
-  (+ (the fixnum (cdr state)) (cursor-taken (pstate-cursor state))))
+  (+ (the fixnum (second state)) (cursor-taken (pstate-cursor state))))
 (defun make-pstate (it start end)
-  (cons (cursor (window it start end)) (or start 0)))
+  (list (cursor (window it start end)) (or start 0) end))
+(defun pstate-copy (it state)
+  "A new traversal of IT's window, advanced to STATE's position."
+  (when (single-pass-p it)
+    (unsupported it 'iterator-copy "it is single-pass, so a second traversal is impossible"))
+  (destructuring-bind (c start end) state
+    (let ((new (make-pstate it start end)))
+      (loop repeat (cursor-taken c) do (next (pstate-cursor new)))
+      new)))
 
 (defmethod sequence:make-simple-sequence-iterator ((it iterator) &key from-end start end)
   (if from-end
@@ -141,8 +161,7 @@ signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
 (defmethod sequence:iterator-index ((it iterator) state)
   (pstate-index state))
 (defmethod sequence:iterator-copy ((it iterator) state)
-  (declare (ignore state))
-  (unsupported it 'iterator-copy "a traversal in progress cannot be copied; start another one"))
+  (pstate-copy it state))
 
 (defmethod sequence:make-sequence-iterator ((it iterator) &key from-end start end)
   (if from-end
@@ -154,9 +173,7 @@ signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
               (lambda (new seq st) (declare (ignore new st))
                 (unsupported seq '(setf elt) "iterators are read-only"))
               (lambda (seq st) (declare (ignore seq)) (pstate-index st))
-              (lambda (seq st) (declare (ignore st))
-                (unsupported seq 'iterator-copy
-                             "a traversal in progress cannot be copied; start another one")))))
+              #'pstate-copy)))
 
 ;;; Fold-based consumers
 
@@ -360,7 +377,7 @@ tested value is the last of it and, for substitutions, NEW is the first."
 ;;; Lazy constructors: cl:map, cl:concatenate and cl:merge with result type ITERATOR
 
 (defmethod sequence:map ((proto iterator) function sequence &rest sequences)
-  (apply #'map function sequence sequences))
+  (apply #'mapping function sequence sequences))
 
 (defmethod sequence:concatenate ((proto iterator) &rest sequences)
   (apply #'chain sequences))

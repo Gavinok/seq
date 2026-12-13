@@ -3,8 +3,9 @@
   (:local-nicknames (#:sequence #:org.shirakumo.trivial-extensible-sequences))
   ;; Rust-style names that collide with CL.  Intended use is a package-local
   ;; nickname, e.g. (:local-nicknames (#:it #:seq)) and then (it:map ...).
-  (:shadow #:map #:reduce #:count #:find #:position #:last #:nth
-           #:min #:max #:inspect)
+  ;; Each shadowed name is a superset of the CL function of the same name.
+  (:shadow #:map #:reduce #:count #:count-if #:count-if-not #:find #:find-if
+           #:find-if-not #:position #:position-if #:position-if-not #:nth)
   (:export
    ;; core protocol
    #:iterator #:iteratorp #:make-iterator #:size-hint #:iter
@@ -17,12 +18,14 @@
    ;; seq/conc (defined only when that system is loaded)
    #:from-chan #:send-all
    ;; adapters
-   #:map #:filter #:filter-map #:map-while #:take #:take-while #:skip
+   #:map #:mapping #:filter #:filter-map #:map-while #:take #:take-while #:skip
    #:skip-while #:step-by #:chain #:zip #:enumerate #:flat-map #:flatten
-   #:inspect #:scan #:chunks #:windows #:cycle #:dedup
+   #:tap #:scan #:chunks #:windows #:cycle #:dedup
    ;; consumers
-   #:fold #:reduce #:for-each #:collect #:sum #:product #:count #:find
-   #:position #:any #:all #:min #:max #:min-by #:max-by #:last #:nth
+   #:fold #:reduce #:for-each #:collect #:sum #:product #:size
+   #:count #:count-if #:count-if-not #:find #:find-if #:find-if-not
+   #:position #:position-if #:position-if-not #:any #:all
+   #:minimum #:maximum #:min-by #:max-by #:last-elt #:nth
    #:partition
    ;; macros / fusion
    #:do-iter #:->> #:define-fusion-source
