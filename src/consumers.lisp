@@ -1,7 +1,8 @@
-;;;; Consumers: terminal operations.  All use the FOLD path (internal iteration)
-;;;; of the iterable's iterator unless they need to stop early or to take a first
-;;;; element with NEXT; either way the iterator is left positioned just after the
-;;;; last element consumed.  See docs/PLAN.md.
+;;;; Consumers: terminal operations.  Each runs one traversal of its argument's
+;;;; iterator through the FOLD path (internal iteration), stopping early with a
+;;;; non-local exit where it can.  Given a CURSOR, a consumer continues from the
+;;;; cursor's position and leaves it just after the last element consumed.
+;;;; See docs/PLAN.md.
 (in-package #:seq)
 (declaim (optimize (speed 3) (safety 1) (debug 1))
          (sb-ext:muffle-conditions sb-ext:compiler-note))
@@ -20,8 +21,12 @@ accumulator; an empty IT then returns (F) with no arguments."
     (declare (function f) (notinline fold))
     (if iv-p
         (fold f initial-value src)
-        (multiple-value-bind (first ok) (next src)
-          (if ok (fold f first src) (funcall f))))))
+        (let ((acc nil) (found nil))
+          (%do-fold (x src)
+            (if found
+                (setf acc (funcall f acc x))
+                (setf acc x found t)))
+          (if found acc (funcall f))))))
 
 (defun for-each (f it)
   "Call F on every element of IT for effect.  Returns NIL."
@@ -161,7 +166,7 @@ returns (values x ok), ok being NIL for an empty IT."
 
 (defun nth (n it)
   "The element of IT at zero-based index N: (values x t), or (values nil nil)
-when IT is shorter.  Consumes N+1 elements."
+when IT is shorter.  Takes at most N+1 elements."
   (check-type n (integer 0))
   (let ((src (iter it)) (i n))
     (declare (type (integer 0) i))

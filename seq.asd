@@ -19,6 +19,7 @@
   :serial t
   :pathname "tests/"
   :components ((:file "package")
+               (:file "helpers")
                (:file "iterator-tests")
                (:file "sources-tests")
                (:file "adapters-tests")

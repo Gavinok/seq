@@ -7,8 +7,10 @@
            #:min #:max #:inspect)
   (:export
    ;; core protocol
-   #:iterator #:iteratorp #:make-iterator #:next #:size-hint #:iter
-   #:empty-iterator-error
+   #:iterator #:iteratorp #:make-iterator #:size-hint #:iter
+   #:open-next #:open-fold
+   #:cursor #:cursorp #:next #:peek
+   #:empty-iterator-error #:single-pass-error #:single-pass-error-iterator
    ;; sources
    #:range #:repeat #:iterate #:unfold #:from-fn #:once #:empty
    #:lines #:chars
@@ -17,7 +19,7 @@
    ;; adapters
    #:map #:filter #:filter-map #:map-while #:take #:take-while #:skip
    #:skip-while #:step-by #:chain #:zip #:enumerate #:flat-map #:flatten
-   #:inspect #:scan #:peek #:chunks #:windows #:cycle #:dedup
+   #:inspect #:scan #:chunks #:windows #:cycle #:dedup
    ;; consumers
    #:fold #:reduce #:for-each #:collect #:sum #:product #:count #:find
    #:position #:any #:all #:min #:max #:min-by #:max-by #:last #:nth

@@ -2,10 +2,11 @@
 ;;;; generics (trivial-extensible-sequences, nickname SEQUENCE:) make the standard
 ;;;; sequence functions work on iterators.  See docs/PLAN.md.
 ;;;;
-;;;; Everything here consumes the iterator it is given (iterators are single-pass).
-;;;; Functions that return a sequence return a lazy ITERATOR sharing the source.
-;;;; Keywords that need the whole sequence (:from-end with :count, searches with
-;;;; :from-end) collect the remaining elements into a vector first.
+;;;; Iterators are re-iterable values, so every operation here runs its own
+;;;; traversal(s) and leaves the iterator unchanged; a single-pass iterator
+;;;; (see SINGLE-PASS-ERROR) supports one such operation.  Functions that return
+;;;; a sequence return a lazy ITERATOR over the source.  Keywords that need the
+;;;; whole sequence (:from-end, searches) collect the elements into a vector first.
 (in-package #:seq)
 (declaim (optimize (speed 1) (safety 1) (debug 1))
          (sb-ext:muffle-conditions sb-ext:compiler-note))
@@ -25,12 +26,19 @@ operations that an iterator cannot support."))
   (error 'unknown-length-error :datum it :expected-type 'sequence
                                :operation operation :hint hint))
 
+(defun single-pass-p (it)
+  (not (eq (%pass it) :multi)))
+
 (defmethod sequence:length ((it iterator))
+  "The exact size hint when there is one; otherwise counts a traversal.  An
+infinite iterator never returns.  A single-pass iterator without an exact hint
+signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
   (multiple-value-bind (lo hi) (size-hint it)
-    (if (and hi (= lo hi))
-        lo
-        (unsupported it 'length
-                     "the size hint is not exact; use SEQ:COUNT (consumes) or SEQ:COLLECT"))))
+    (cond ((and hi (= lo hi)) lo)
+          ((single-pass-p it)
+           (unsupported it 'length
+                        "it is single-pass and its size hint is not exact; use SEQ:COUNT or SEQ:COLLECT"))
+          (t (count it)))))
 
 (defmethod sequence:elt ((it iterator) index)
   (declare (ignore index))
@@ -41,7 +49,13 @@ operations that an iterator cannot support."))
   (unsupported it '(setf elt) "iterators are read-only"))
 
 (defmethod sequence:emptyp ((it iterator))
-  (not (nth-value 1 (peek it))))
+  (multiple-value-bind (lo hi) (size-hint it)
+    (cond ((plusp lo) nil)
+          ((eql hi 0) t)
+          ((single-pass-p it)
+           (unsupported it 'emptyp
+                        "it is single-pass, and checking would consume an element; use SEQ:CURSOR and SEQ:PEEK"))
+          (t (not (nth-value 1 (funcall (the function (open-next it)))))))))
 
 (defmethod sequence:adjust-sequence ((it iterator) length &key initial-element initial-contents)
   (declare (ignore length initial-element initial-contents))
@@ -95,62 +109,52 @@ operations that an iterator cannot support."))
     (declare (function pred))
     (lambda (x) (not (funcall pred x)))))
 
-;;; Cursors: the state of the sb-sequence iteration protocol.  The element is
-;;; pulled lazily, so a consumer that stops early never over-pulls.
+;;; The sb-sequence iteration protocol.  Its state is (cursor . start): a
+;;; seq:CURSOR over the window (pulled lazily, so a consumer that stops early never
+;;; over-pulls) and the window's start, so indices are absolute.
 
-(defstruct (cursor (:constructor make-cursor (nx)))
-  (nx nil :type function)
-  (cur nil)
-  (ok nil)
-  (fetched nil)
-  (index 0 :type fixnum))
-
-(defun cursor-fetch (c)
-  (unless (cursor-fetched c)
-    (multiple-value-bind (x ok) (funcall (cursor-nx c))
-      (setf (cursor-cur c) x (cursor-ok c) ok (cursor-fetched c) t)))
-  c)
-
-(defun cursor-endp (c) (not (cursor-ok (cursor-fetch c))))
-(defun cursor-element (c) (cursor-cur (cursor-fetch c)))
-(defun cursor-step (c)
-  (cursor-fetch c)
-  (setf (cursor-fetched c) nil)
-  (incf (cursor-index c))
-  c)
+(declaim (inline pstate-cursor))
+(defun pstate-cursor (state) (the cursor (car state)))
+(defun pstate-endp (state) (not (nth-value 1 (peek (pstate-cursor state)))))
+(defun pstate-element (state) (values (peek (pstate-cursor state))))
+(defun pstate-step (state) (next (pstate-cursor state)) state)
+(defun pstate-index (state)
+  (+ (the fixnum (cdr state)) (cursor-taken (pstate-cursor state))))
+(defun make-pstate (it start end)
+  (cons (cursor (window it start end)) (or start 0)))
 
 (defmethod sequence:make-simple-sequence-iterator ((it iterator) &key from-end start end)
   (if from-end
       (sequence:make-simple-sequence-iterator (vector-of it start end) :from-end t)
-      (values (make-cursor (%next (window it start end))) nil nil)))
+      (values (make-pstate it start end) nil nil)))
 
-(defmethod sequence:iterator-step ((it iterator) cursor from-end)
+(defmethod sequence:iterator-step ((it iterator) state from-end)
   (declare (ignore from-end))
-  (cursor-step cursor))
-(defmethod sequence:iterator-endp ((it iterator) cursor limit from-end)
+  (pstate-step state))
+(defmethod sequence:iterator-endp ((it iterator) state limit from-end)
   (declare (ignore limit from-end))
-  (cursor-endp cursor))
-(defmethod sequence:iterator-element ((it iterator) cursor)
-  (cursor-element cursor))
-(defmethod sequence:iterator-index ((it iterator) cursor)
-  (cursor-index cursor))
-(defmethod sequence:iterator-copy ((it iterator) cursor)
-  (declare (ignore cursor))
-  (unsupported it 'iterator-copy "iterators are single-pass and cannot be copied"))
+  (pstate-endp state))
+(defmethod sequence:iterator-element ((it iterator) state)
+  (pstate-element state))
+(defmethod sequence:iterator-index ((it iterator) state)
+  (pstate-index state))
+(defmethod sequence:iterator-copy ((it iterator) state)
+  (declare (ignore state))
+  (unsupported it 'iterator-copy "a traversal in progress cannot be copied; start another one"))
 
 (defmethod sequence:make-sequence-iterator ((it iterator) &key from-end start end)
   (if from-end
       (sequence:make-sequence-iterator (vector-of it start end) :from-end t)
-      (let ((c (make-cursor (%next (window it start end)))))
-        (values c nil nil
-                (lambda (seq c fe) (declare (ignore seq fe)) (cursor-step c))
-                (lambda (seq c lim fe) (declare (ignore seq lim fe)) (cursor-endp c))
-                (lambda (seq c) (declare (ignore seq)) (cursor-element c))
-                (lambda (new seq c) (declare (ignore new c))
-                  (unsupported seq '(setf elt) "iterators are read-only"))
-                (lambda (seq c) (declare (ignore seq)) (cursor-index c))
-                (lambda (seq c) (declare (ignore c))
-                  (unsupported seq 'iterator-copy "iterators are single-pass"))))))
+      (values (make-pstate it start end) nil nil
+              (lambda (seq st fe) (declare (ignore seq fe)) (pstate-step st))
+              (lambda (seq st lim fe) (declare (ignore seq lim fe)) (pstate-endp st))
+              (lambda (seq st) (declare (ignore seq)) (pstate-element st))
+              (lambda (new seq st) (declare (ignore new st))
+                (unsupported seq '(setf elt) "iterators are read-only"))
+              (lambda (seq st) (declare (ignore seq)) (pstate-index st))
+              (lambda (seq st) (declare (ignore st))
+                (unsupported seq 'iterator-copy
+                             "a traversal in progress cannot be copied; start another one")))))
 
 ;;; Fold-based consumers
 
@@ -174,10 +178,13 @@ operations that an iterator cannot support."))
                  acc))
           (if iv-p
               (run initial-value)
-              (multiple-value-bind (first ok) (next src)
-                (if ok
-                    (run (if key (funcall (the function key) first) first))
-                    (funcall f))))))))
+              (let ((acc nil) (found nil))
+                (%do-fold (x src)
+                  (let ((y (if key (funcall (the function key) x) x)))
+                    (if found
+                        (setf acc (funcall f acc y))
+                        (setf acc y found t))))
+                (if found acc (funcall f))))))))
 
 (defun find-core (it pred start end from-end)
   "(values element index found-p) of the first (last when FROM-END) match of PRED."
@@ -235,40 +242,43 @@ operations that an iterator cannot support."))
   "Lazy iterator over IT where elements at indices [START, END) matching PRED are
 dropped (REMOVEP) or replaced by NEW, at most COUNT of them."
   (declare (function pred))
-  (let* ((nx (%next it))
-         (fd (fold-fn it))
-         (i 0)
-         (start (or start 0))
-         (left (and count (cl:max count 0))))
-    (declare (function nx fd) (fixnum i start))
-    (flet ((hit (x)
-             (let ((idx i))
-               (incf i)
-               (and (>= idx start)
-                    (or (null end) (< idx (the fixnum end)))
-                    (or (null left) (plusp (the fixnum left)))
-                    (funcall pred x)
-                    (progn (when left (decf (the fixnum left))) t)))))
+  (let ((start (or start 0))
+        (count (and count (cl:max count 0))))
+    (declare (fixnum start))
+    (flet ((make-hit ()
+             ;; Per-traversal state: the index and the number of edits left.
+             (let ((i 0) (left count))
+               (declare (fixnum i))
+               (lambda (x)
+                 (let ((idx i))
+                   (incf i)
+                   (and (>= idx start)
+                        (or (null end) (< idx (the fixnum end)))
+                        (or (null left) (plusp (the fixnum left)))
+                        (funcall pred x)
+                        (progn (when left (decf (the fixnum left))) t)))))))
       (make-iterator
-       (if removep
-           (lambda ()
-             (loop (multiple-value-bind (x ok) (funcall nx)
-                     (unless ok (return (values nil nil)))
-                     (unless (hit x) (return (values x t))))))
-           (lambda ()
-             (multiple-value-bind (x ok) (funcall nx)
-               (cond ((not ok) (values nil nil))
-                     ((hit x) (values new t))
-                     (t (values x t))))))
-       :fold (if removep
-                 (lambda (k) (declare (function k))
-                   (flet ((s (x) (unless (hit x) (funcall k x))))
-                     (declare (dynamic-extent #'s))
-                     (funcall fd #'s)))
-                 (lambda (k) (declare (function k))
-                   (flet ((s (x) (funcall k (if (hit x) new x))))
-                     (declare (dynamic-extent #'s))
-                     (funcall fd #'s))))
+       :next (lambda ()
+               (let ((nx (open-next it)) (hit (make-hit)))
+                 (declare (function nx hit))
+                 (if removep
+                     (lambda ()
+                       (loop (multiple-value-bind (x ok) (funcall nx)
+                               (unless ok (return (values nil nil)))
+                               (unless (funcall hit x) (return (values x t))))))
+                     (lambda ()
+                       (multiple-value-bind (x ok) (funcall nx)
+                         (cond ((not ok) (values nil nil))
+                               ((funcall hit x) (values new t))
+                               (t (values x t))))))))
+       :fold (lambda ()
+               (let ((fd (open-fold it)) (hit (make-hit)))
+                 (declare (function hit))
+                 (if removep
+                     (lambda (k) (declare (function k))
+                       (%with-fold (x fd) (unless (funcall hit x) (funcall k x))))
+                     (lambda (k) (declare (function k))
+                       (%with-fold (x fd) (funcall k (if (funcall hit x) new x)))))))
        :size-hint (if removep (upper-hint it) (pass-hint it))))))
 
 (defun edit (it pred from-end count new removep start end fallback)
@@ -335,11 +345,8 @@ tested value is the last of it and, for substitutions, NEW is the first."
   (iter (cl:nreverse (vector-of it))))
 
 (defmethod sequence:copy-seq ((it iterator))
-  ;; Buffers the remaining elements so IT stays usable and the copy is independent.
-  (let* ((v (vector-of it))
-         (a (iter v)))
-    (setf (%next it) (%next a) (%fold it) (%fold a) (%size-hint it) (%size-hint a))
-    (iter v)))
+  "A re-iterable snapshot: the elements are computed once, into a vector."
+  (iter (vector-of it)))
 
 (defmethod sequence:make-sequence-like ((it iterator) length &key (initial-element nil)
                                                                   (initial-contents nil icp))
@@ -358,21 +365,24 @@ tested value is the last of it and, for substitutions, NEW is the first."
 (defmethod sequence:merge ((proto iterator) sequence1 sequence2 predicate &key key)
   (let ((a (iter sequence1)) (b (iter sequence2))
         (p (ensure-fn predicate))
-        (key (designator-fn key))
-        (ax nil) (aok nil) (bx nil) (bok nil) (afetched nil) (bfetched nil))
+        (key (designator-fn key)))
     (declare (function p))
     (flet ((k (x) (if key (funcall (the function key) x) x)))
       (make-iterator
-       (lambda ()
-         (unless afetched (setf (values ax aok) (next a) afetched t))
-         (unless bfetched (setf (values bx bok) (next b) bfetched t))
-         (cond ((and (not aok) (not bok)) (values nil nil))
-               ;; stable: B wins only when strictly less than A
-               ((and bok (or (not aok) (funcall p (k bx) (k ax))))
-                (setf bfetched nil)
-                (values bx t))
-               (t (setf afetched nil)
-                  (values ax t))))))))
+       :next (lambda ()
+               (let ((a (cursor a)) (b (cursor b)))
+                 (lambda ()
+                   (multiple-value-bind (ax aok) (peek a)
+                     (multiple-value-bind (bx bok) (peek b)
+                       (cond ((and (not aok) (not bok)) (values nil nil))
+                             ;; stable: B wins only when strictly less than A
+                             ((and bok (or (not aok) (funcall p (k bx) (k ax))))
+                              (next b))
+                             (t (next a))))))))
+       :size-hint (lambda ()
+                    (multiple-value-bind (alo ahi) (size-hint a)
+                      (multiple-value-bind (blo bhi) (size-hint b)
+                        (values (+ alo blo) (and ahi bhi (+ ahi bhi))))))))))
 
 ;;; Two-sequence operations: search buffers iterator arguments; mismatch is
 ;;; lazy and lock-step unless :from-end needs the end.
@@ -387,8 +397,8 @@ tested value is the last of it and, for substitutions, NEW is the first."
         (let ((i (apply #'cl:mismatch (vector-of (iter s1) start1 end1)
                         (vector-of (iter s2) start2 end2) :from-end t tests)))
           (and i (+ i start1)))
-        (let ((a (%next (window (iter s1) start1 end1)))
-              (b (%next (window (iter s2) start2 end2)))
+        (let ((a (open-next (window (iter s1) start1 end1)))
+              (b (open-next (window (iter s2) start2 end2)))
               (test (item-test test test-not))
               (key (designator-fn key))
               (i 0))

@@ -16,15 +16,12 @@
 (in-package #:seq)
 
 (defmethod iter ((ch conc:channel))
-  "An iterator over CH.  Its NEXT is an ordinary closure calling RECV, so inside a fiber
-it blocks the worker thread instead of parking.  In fibers, use (FROM-CHAN CH) as the
-source of a literal chain instead."
-  (make-iterator (lambda () (conc:recv ch))
-                 :fold (lambda (k)
-                         (declare (function k))
-                         (loop (multiple-value-bind (x ok) (conc:recv ch)
-                                 (unless ok (return))
-                                 (funcall k x))))))
+  "A single-pass iterator over CH (each call to ITER makes a new one, so the
+channel itself can be iterated again: later traversals see later values).  Its
+NEXT is an ordinary closure calling RECV, so inside a fiber it blocks the worker
+thread instead of parking.  In fibers, use (FROM-CHAN CH) as the source of a
+literal chain instead."
+  (%stepper () (conc:recv ch) :single-pass t))
 
 (declaim (inline check-channel))
 (defun check-channel (c)
@@ -50,7 +47,7 @@ CHANNEL when CLOSE is true.  Returns CHANNEL.  Inside a fiber the sends park."
   (check-channel channel)
   (flet ((s (x) (conc:send channel x)))
     (declare (dynamic-extent #'s))
-    (funcall (fold-fn (iter iterable)) #'s))
+    (funcall (open-fold (iter iterable)) #'s))
   (when close (conc:close-channel channel))
   channel)
 

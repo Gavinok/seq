@@ -5,6 +5,8 @@ exec ros -Q -- $0 "$@"
 |#
 ;;;; Run the test suite:   ./test.ros            core + cl: integration
 ;;;;                       ./test.ros --conc     also the ../conc integration
+;;;;                       ./test.ros --suite iterator-tests [--suite ...]
+;;;;                                             only the named suites (all of seq still compiles)
 ;;;; Exits non-zero on test failure or on a full WARNING while compiling seq.
 (progn
   (ros:ensure-asdf)
@@ -14,6 +16,7 @@ exec ros -Q -- $0 "$@"
 (defun main (&rest argv)
   (let* ((here (directory-namestring *load-truename*))
          (conc-p (member "--conc" argv :test #'string=))
+         (suites (loop for (a b) on argv when (string= a "--suite") collect b))
          (warned nil))
     (asdf:load-asd (merge-pathnames "seq.asd" here))
     (when conc-p
@@ -27,6 +30,12 @@ exec ros -Q -- $0 "$@"
                                 (format *error-output* "~&WARNING: ~A~%" w)))))
       (let ((*compile-verbose* nil) (*load-verbose* nil))
         (asdf:load-system (if conc-p :seq/conc-tests :seq/tests) :force '(:seq))))
-    (let ((ok (uiop:symbol-call :seq/tests :run-all)))
+    (let ((ok (if suites
+                  (let ((results (mapcar (lambda (name)
+                                         (fiveam:run! (or (find-symbol (string-upcase name) :seq/tests)
+                                                          (error "No suite ~A in SEQ/TESTS." name))))
+                                       suites)))
+                    (every #'identity results))
+                  (uiop:symbol-call :seq/tests :run-all))))
       (when warned (format *error-output* "~&Compilation produced warnings.~%"))
       (uiop:quit (if (and ok (not warned)) 0 1)))))

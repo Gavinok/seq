@@ -7,8 +7,10 @@ semantics, file ownership, conventions and how to verify work.
 ## Design (decided by the POC benchmarks in `bench/`)
 
 - **One iterator type**, `seq:iterator`, a `defclass` that subclasses `cl:sequence`.
-  It holds a `next` closure (pull) and an optional `fold` closure (push), plus an
-  optional `size-hint` closure. See the header of `src/iterator.lisp` for the
+  It is an immutable, **re-iterable** recipe (model B′, see "Phase B" below): it holds
+  a `next` *opener* and an optional `fold` *opener*, called once per traversal to build
+  fresh state, plus an optional stateless `size-hint`. A separate `seq:cursor` is one
+  open traversal, stepped with `next`/`peek`. See the header of `src/iterator.lisp` for the
   exact protocol and its invariants. Read it before writing any source or adapter.
 - **Three execution tiers**, all with identical results:
   1. **Fused.** Compiler macros on consumers rewrite a literal chain such as
@@ -55,9 +57,11 @@ Signatures below are the contract. Keep the names; argument details marked
 "(decide)" are up to the implementer, but they must be documented in the docstring.
 
 ### Core (`src/iterator.lisp`, done)
-`iterator`, `iteratorp`, `(make-iterator next &key fold size-hint)`, `(next it)`,
-`(size-hint it)`, generic `(iter object)`, condition `empty-iterator-error`.
-Internal helpers: `fold-fn`, `%do-fold`.
+`iterator`, `iteratorp`, `(make-iterator &key next fold size-hint single-pass)`,
+`(open-next it)`, `(open-fold it)`, `(size-hint it-or-cursor)`, generic `(iter object)`,
+`(cursor iterable)`, `cursorp`, `(next cursor)`, `(peek cursor)`,
+conditions `empty-iterator-error`, `single-pass-error`.
+Internal helpers: `%do-fold`, `%stepper` (sources), `%with-fold` / `%with-next` (adapters, in `src/adapters.lisp`).
 
 ### Sources (`src/sources.lisp`)
 - `(range)` 0, 1, 2, … forever; `(range end)` 0…end-1; `(range start end &optional (step 1))`.
@@ -123,9 +127,10 @@ Internal helpers: `fold-fn`, `%do-fold`.
 ### `cl:` integration (`src/sequence.lisp`)
 Methods specialized on `seq:iterator`, using the `sequence:` local nickname
 (trivial-extensible-sequences, whose symbols *are* `sb-sequence`'s on SBCL):
-- `sequence:length` exact size hint, otherwise signal `sequence:protocol-unimplemented`.
-  `sequence:elt` and `(setf sequence:elt)` signal it too. `sequence:emptyp` uses `peek`.
-- `sequence:make-sequence-iterator` / `make-simple-sequence-iterator` over `next`.
+- `sequence:length`: exact size hint; otherwise counts a traversal; a single-pass iterator
+  without an exact hint signals `unknown-length-error` (a `sequence:protocol-unimplemented`).
+  `sequence:elt` and `(setf sequence:elt)` signal it too. `sequence:emptyp` uses the hint, else opens a traversal.
+- `sequence:make-sequence-iterator` / `make-simple-sequence-iterator`: state is `(cursor . start)`.
 - Fast `fold`-based methods: `reduce`, `find`, `find-if`, `find-if-not`, `position*`, `count*`.
 - Lazy results (an iterator): `remove`, `remove-if`, `remove-if-not`, `delete*`,
   `substitute*`, `subseq`, `map` with result type `seq:iterator`, `concatenate` to `seq:iterator`.
@@ -142,7 +147,77 @@ Methods specialized on `seq:iterator`, using the `sequence:` local nickname
   The POC is in `bench/conc-bench.lisp`.
 - `(send-all iterable channel &key close)` sends every element.
 
-## Phases and file ownership
+## Phase B: re-iterable iterators (model B′)
+
+**Why.** The old `seq:iterator` was a single-pass cursor that claimed to be a `cl:sequence`,
+so CL code reading a sequence twice got wrong answers: `(find 4 s)` then `(count-if … s)`
+saw only the rest, `(length s)` twice gave n then 0, `(coerce s 'list)` twice gave
+`((…) NIL)`, and `peek` swapped closures so adapters built earlier lost elements.
+Measured cost of the fix: none at runtime (same per-element speed and allocation); see
+the session analysis. Semantic costs: re-traversal recomputes; `length` without an exact
+hint is O(n); partial consumption needs an explicit `cursor`.
+
+**Protocol (implemented in `src/iterator.lisp`; read its header).**
+- `(make-iterator :next opener :fold opener :size-hint fn :single-pass bool)`. Openers take no
+  arguments and are called once per traversal; parameters are captured outside them,
+  per-traversal state is created inside them.
+- `(open-next it)` / `(open-fold it)` start a traversal. A single-pass iterator may be opened
+  once; the second open signals `single-pass-error`. Adapters open each source once, one side only,
+  inside their own opener, so single-pass propagates.
+- `(cursor x)` is one traversal with identity: `next`, `peek`, `size-hint` (remaining).
+  `(iter cursor)` is a new single-pass iterator that continues from the cursor, so
+  `(let ((c (cursor s))) (next c) (sum c))` works. `next`/`peek` on an iterator is a
+  `type-error` that tells you to use `cursor`. The old `peek` adapter is gone.
+- Size hints describe a full traversal and are stateless.
+- Single-pass sources: `from-fn`, `iter` on a function, `lines`, `chars`, `iter`/`from-chan`
+  on a channel (each `iter` call makes a new one). Everything else is re-iterable.
+
+**Done when:**
+1. `./test.ros` and `./test.ros --conc` pass with no compiler `WARNING`s (style warnings are
+   tolerated only if pre-existing).
+2. Every source and adapter is covered by `check-iterable` (finite) or `check-prefix`
+   (infinite), including the `:single-pass t` variants for single-pass inputs.
+3. Regression tests pass for: find-then-count, `length` twice, `coerce` twice, `cl:` functions
+   twice on the same iterator, and peek not aliasing other traversals.
+4. Single-pass error tests pass for every single-pass source, directly and through an adapter,
+   and through the `cl:` functions.
+5. Laziness is still proven: infinite sources through every adapter, and `counting` shows
+   no element is computed beyond what the consumer needs.
+6. `./bench.ros lib`: the fused tier is unchanged; the dynamic and `cl:` tiers are within noise
+   of the baseline before Phase B (fused W1 ≈ 1.2× hand, dynamic ≈ 8.6×, `cl:` ≈ 10×).
+7. `docs/PLAN.md` and `README.md` describe iterators as re-iterable values, cursors, and single-pass sources.
+
+**Test layout.**
+- `tests/helpers.lisp` (core-owned, shared): `hint`, `fold-list`, `next-list`, `take-list`
+  (via a cursor), `exhausted-p` (cursor), `hint-consistent-p`, `check-iterable`, `check-prefix`,
+  `counting`. Don't define helpers with these names elsewhere; put suite-local helpers in the suite file.
+- One suite per file, named after it; `./test.ros --suite NAME [--suite NAME…]` runs only those.
+- Every test that stepped an iterator with `it:next` now steps a cursor:
+  `(let ((c (it:cursor x))) (it:next c) …)`. Tests that relied on a consumer leaving an
+  iterator part-consumed now use a cursor, or assert the new re-iterable behaviour instead.
+- Per suite: contract (`check-iterable`/`check-prefix`), edge cases (empty, one element, n = 0),
+  laziness (infinite sources, `counting`), size hints, single-pass behaviour, and fused vs `notinline`
+  equivalence where fusion applies.
+
+**Workstreams and ownership (Phase B).** The core is done and committed: `src/iterator.lisp`,
+`src/sources.lisp`, `src/consumers.lisp`, `src/package.lisp`, `src/fusion.lisp` fallbacks,
+the `cl:` protocol state in `src/sequence.lisp`, the reference adapters (`map`, `filter`,
+`filter-map`, `take`, `take-while`, `skip`, `enumerate`), `tests/helpers.lisp`,
+`tests/iterator-tests.lisp`, `tests/sources-tests.lisp`. Treat these as read-only; if one needs a change,
+make the smallest fix and explain it in your report.
+
+| Stream | Work | Owns |
+|---|---|---|
+| B1 adapters | port the adapters in the `#+(or)` block of `src/adapters.lisp`; delete the old `peek`; `cycle` replays a re-iterable source instead of buffering (buffer only when single-pass) | `src/adapters.lisp`, `tests/adapters-tests.lisp` |
+| B2 `cl:` | regressions and single-pass behaviour through `cl:`; `:from-end` and search may traverse twice instead of copying when the iterator is re-iterable | `src/sequence.lisp`, `tests/sequence-tests.lisp` |
+| B3 fusion + consumers | port the tests; confirm fused output is unchanged | `tests/fusion-tests.lisp`, `tests/consumers-tests.lisp`, fixes in `src/fusion.lisp` / `src/consumers.lisp` |
+| B4 conc | port the tests; `conc:pexec` → `conc:spawn*`; single-pass channel tests | `src/conc.lisp`, `tests/conc-tests.lisp` |
+| B5 (coordinator) | merge, bench, README, review | everything |
+
+Until B1 is merged, tests in other streams that use an unported adapter fail with an undefined
+function; that is expected. Don't port adapters outside B1.
+
+## Phases and file ownership (phases 0–4, before Phase B)
 
 Each phase lists the files its implementer owns. Don't edit files owned by another
 in-flight phase. Additive one-line edits to `src/package.lisp` exports are allowed;
