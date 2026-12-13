@@ -435,7 +435,7 @@
     (signals* sb-sequence:protocol-unimplemented (sb-sequence:emptyp g))
     (is (equal '(0 1 2 3) (lst g))))
   ;; an exact hint makes length work on a single-pass iterator, without consuming
-  (let ((g (it:iter (let ((i 0))
+  (let ((g (it:from-fn (let ((i 0))
                       (lambda () (if (< i 3) (values (incf i) t) (values nil nil)))))))
     (is (equal '(1 2 3) (lst g))))
   (let ((c (it:cursor (gen 5))))

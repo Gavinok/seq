@@ -49,7 +49,7 @@ of them is."
   (check-type size-hint (or null function))
   (make-instance 'iterator :next next :fold fold :size-hint size-hint
                            :pass (if (or single-pass
-                                           (some (lambda (s) (not (eq (%pass s) :multi))) sources))
+                                           (cl:some (lambda (s) (not (eq (%pass s) :multi))) sources))
                                        :single :multi)))
 
 (declaim (inline iteratorp))
@@ -150,9 +150,8 @@ iterable, it continues from its current position."
 (defgeneric iter (object)
   (:documentation "Return an ITERATOR over OBJECT (Rust's IntoIterator).
 Methods exist for iterators (identity), cursors (continuing from the cursor's
-position), lists, vectors, hash tables (yielding (key . value) conses),
-functions (single-pass NEXT thunks, see FROM-FN) and any other extensible
-sequence.  Libraries add methods for their own collections."))
+position), lists, vectors, hash tables (yielding (key . value) conses) and
+any other extensible sequence.  Wrap a NEXT thunk with FROM-FN.  Libraries add methods for their own collections."))
 
 (defmethod iter ((it iterator)) it)
 

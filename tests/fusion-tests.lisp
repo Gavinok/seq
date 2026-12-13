@@ -8,7 +8,8 @@
   `(locally (declare (notinline it:fold it:reduce it:for-each it:collect it:sum it:product
                                 it:size it:find it:find-if it:find-if-not it:position
                                 it:position-if it:position-if-not it:count it:count-if
-                                it:count-if-not it:any it:all it:minimum it:maximum
+                                it:count-if-not it:some it:every it:notany it:notevery
+                                it:minimum it:maximum
                                 it:last-elt it:nth it:map))
      ,form))
 
@@ -75,17 +76,16 @@
                   (it:size (it:skip 1 (it:step-by 2 (it:empty))))
                   (it:find-if #'evenp (it:tap #'print (it:iterate #'1+ 0)))
                   (it:position-if #'evenp (it:take-while #'identity '(1 2)))
-                  (it:any #'evenp (it:map-while #'identity '(1 2)))
-                  (it:all #'evenp (it:filter-map #'identity '(1 2)))
+                  (it:some #'evenp (it:map-while #'identity '(1 2)))
+                  (it:every #'evenp (it:filter-map #'identity '(1 2)))
+                  (it:notany #'< (it:range 3) (it:fmap #'1+ '(1 2)))
+                  (it:notevery #'evenp (it:range 3))
                   (it:minimum (it:unfold (lambda (s) (values s s nil)) 0) :key #'-)
                   (it:maximum (it:from-fn (lambda () (values 1 nil))))
                   (it:last-elt (it:skip-while #'evenp (it:iter '(1 2))))
                   (it:nth 2 (it:fmap #'+ '(1 2 3) #(1 2 3)))))
     (is (fusedp form) "~S was not fused" form)
     (is (no-adapter-calls-p form) "~S still calls adapter functions" form))
-  ;; a threaded chain and a macro that expands to a chain are recognized too
-  (is (fusedp (macroexpand-1 '(it:->> (it:range 10) (it:fmap #'1+) it:sum))))
-  (is (fusedp '(it:sum (it:->> (it:range 10) (it:fmap #'1+)))))
   ;; declined: bare or unknown sources, and unsupported keyword arguments
   (is (not (fusedp '(it:sum xs))))
   (is (not (fusedp '(it:sum (foo 1 2)))))
@@ -147,8 +147,8 @@
   (sames
    (it:find-if (lambda (x) (> x 99)) (it:range))
    (it:position-if (lambda (x) (> x 99)) (it:iterate #'1+ 0))
-   (it:any (lambda (x) (> x 99)) (it:range))
-   (it:all (lambda (x) (< x 99)) (it:range))
+   (it:some (lambda (x) (> x 99)) (it:range))
+   (it:every (lambda (x) (< x 99)) (it:range))
    (it:nth 50 (it:range))
    (it:nth 50 (it:fmap #'1+ (it:repeat 1)))
    (it:sum (it:take 100 (it:filter #'oddp (it:range))))
@@ -171,8 +171,7 @@
      (it:fmap #'1+ (it:range 5)) (it:fmap #'1+ (list 1 2 3))
      (it:fmap #'1+ (coerce '(1 2 3) 'simple-vector))
      (it:fmap #'1+ (it:iter xs)) (it:fmap #'1+ (it:iter v)) (it:fmap #'char-upcase (it:iter s))
-     ;; a function is a NEXT thunk
-     (it:fmap #'1+ (it:iter (let ((i 0)) (lambda () (if (< i 3) (values (incf i) t) (values nil nil))))))
+     (it:fmap #'1+ (it:from-fn (let ((i 0)) (lambda () (if (< i 3) (values (incf i) t) (values nil nil))))))
      (it:chain nil xs nil v s h))
     ;; dotted lists fail the same way
     (signals error (it:collect (it:fmap #'identity (cons 1 2))))))
@@ -273,14 +272,19 @@
      (it:position-if #'evenp (it:fmap #'1+ xs))
      (it:position-if (lambda (x) (> x 100)) (it:fmap #'1+ xs))
      (it:position-if #'evenp (it:fmap #'1+ e))
-     (it:any #'evenp (it:fmap #'1+ xs))
-     (it:any (lambda (x) (> x 100)) (it:fmap #'1+ xs))
-     (it:any (lambda (x) (and (> x 3) 'truthy)) (it:fmap #'1+ xs))
-     (it:any #'evenp (it:fmap #'1+ e))
-     (it:all #'evenp (it:fmap #'1+ xs))
-     (it:all (lambda (x) (< x 100)) (it:fmap #'1+ xs))
-     (it:all (lambda (x) (and (< x 100) 'truthy)) (it:fmap #'1+ xs))
-     (it:all #'evenp (it:fmap #'1+ e))
+     (it:some #'evenp (it:fmap #'1+ xs))
+     (it:some (lambda (x) (> x 100)) (it:fmap #'1+ xs))
+     (it:some (lambda (x) (and (> x 3) 'truthy)) (it:fmap #'1+ xs))
+     (it:some #'evenp (it:fmap #'1+ e))
+     (it:every #'evenp (it:fmap #'1+ xs))
+     (it:every (lambda (x) (< x 100)) (it:fmap #'1+ xs))
+     (it:every (lambda (x) (and (< x 100) 'truthy)) (it:fmap #'1+ xs))
+     (it:every #'evenp (it:fmap #'1+ e))
+     (it:some (lambda (a b) (and (> b a) b)) (it:fmap #'1+ xs) (it:range))
+     (it:every #'< (it:range) (it:fmap #'1+ xs))
+     (it:notany #'evenp (it:fmap #'1+ xs))
+     (it:notevery #'evenp (it:fmap #'1+ e))
+     (it:notevery #'< (it:fmap #'1+ xs) (it:range 1 nil))
      (it:minimum (it:fmap #'1+ xs))
      (it:maximum (it:fmap #'1+ xs))
      (it:minimum (it:fmap #'1+ e))
@@ -327,12 +331,12 @@
     (is (equal '(4 t) (multiple-value-list (it:find-if (lambda (x) (> x 3)) (it:fmap #'identity src)))))
     (is (equal '(5 t) (multiple-value-list (it:next src)))))
   (let ((src (it:cursor (it:range 10))))
-    (is (eq t (it:any (lambda (x) (> x 3)) (it:filter #'identity src))))
+    (is (eq t (it:some (lambda (x) (> x 3)) (it:filter #'identity src))))
     (is (eql 5 (it:next src)))
     (is (eql 2 (it:position-if (lambda (x) (> x 7)) (it:fmap #'identity src))))
     (is (eql 9 (it:next src))))
   (let ((src (it:cursor (it:range 10))))
-    (is (null (it:all #'evenp (it:filter #'identity src))))
+    (is (null (it:every #'evenp (it:filter #'identity src))))
     (is (eql 2 (it:next src)))
     (is (eql 4 (it:nth 1 (it:fmap #'identity src))))
     (is (eql 5 (it:next src))))
@@ -450,7 +454,7 @@
 (test side-effects-in-lambdas
   (same (let ((n 0)) (list (it:find-if (lambda (x) (incf n) (> x 3)) (it:range)) n)))
   (same (let ((n 0)) (list (it:collect (it:take 3 (it:fmap (lambda (x) (incf n) x) (it:range)))) n)))
-  (same (let ((n 0)) (list (it:any (lambda (x) (incf n) (> x 3)) (it:filter (lambda (x) (incf n 100) t) (it:range))) n)))
+  (same (let ((n 0)) (list (it:some (lambda (x) (incf n) (> x 3)) (it:filter (lambda (x) (incf n 100) t) (it:range))) n)))
   (same (let ((n 0)) (list (it:collect (it:zip (it:fmap (lambda (x) (incf n) x) '(1 2 3)) (it:take 2 (it:range)))) n))))
 
 (test do-iter-tests
@@ -513,23 +517,11 @@
   (let ((src (it:cursor (it:range 10))))
     (it:do-iter (x (it:fmap #'identity src)) (when (= x 3) (return)))
     (is (eql 4 (it:next src))))
-  ;; do-iter over a threaded chain
+  ;; do-iter over a chain
   (is (= 15 (let ((n 0))
-              (it:do-iter (x (it:->> (it:range 5) (it:filter #'evenp) (it:fmap #'1+)))
+              (it:do-iter (x (it:fmap #'1+ (it:filter #'evenp (it:range 5))))
                 (incf n x))
               (+ n 6)))))
-
-(test thread-last-macro
-  (is (equal '(it:sum (it:fmap f (it:filter p x)))
-             (macroexpand-1 '(it:->> x (it:filter p) (it:fmap f) it:sum))))
-  (is (equal '(f x) (macroexpand-1 '(it:->> x f))))
-  (is (equal '(funcall #'f x) (macroexpand-1 '(it:->> x #'f))))
-  (is (equal '(funcall (lambda (y) y) x) (macroexpand-1 '(it:->> x (lambda (y) y)))))
-  (is (eq 'x (macroexpand-1 '(it:->> x))))
-  (is (= 60 (it:->> (it:range 10) (it:filter #'evenp) (it:fmap (lambda (x) (* x 3))) it:sum)))
-  (is (equal '(0 4 16) (it:->> (it:range 5) (it:filter #'evenp) (it:fmap (lambda (x) (* x x))) it:collect)))
-  (is (= 4 (it:->> '(1 2 3 4) (it:fold (lambda (a x) (max a x)) 0))))
-  (same (it:->> (it:range 20) (it:skip 2) (it:step-by 3) (it:fmap #'1+) (it:take 4) it:collect)))
 
 (test shadowing-and-environments
   ;; local functions and macros are respected

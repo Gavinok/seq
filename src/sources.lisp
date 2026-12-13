@@ -185,10 +185,6 @@ entries when it starts, so the table may be modified during iteration."
             :declare ((list cur))
             :size-hint (lambda () (let ((n (hash-table-count h))) (values n n)))))
 
-(defmethod iter ((f function))
-  "A function is treated as a NEXT thunk; see FROM-FN.  Single-pass."
-  (from-fn f))
-
 (defmethod iter ((s t))
   "Iterate any other extensible sequence through the sequence-iterator protocol,
 starting a fresh sequence iterator for each traversal.  This is a method on T
@@ -196,7 +192,7 @@ rather than on SEQUENCE because, in SBCL, a SEQUENCE method makes dispatch on
 ITERATOR (itself a SEQUENCE subclass) pick the wrong method after the first
 call.  Non-sequences are a TYPE-ERROR."
   (unless (typep s 'sequence)
-    (error 'type-error :datum s :expected-type '(or sequence function hash-table)))
+    (error 'type-error :datum s :expected-type '(or sequence hash-table)))
   (flet ((open1 ()
            (multiple-value-bind (state limit from-end step endp elt)
                (sequence:make-sequence-iterator s)

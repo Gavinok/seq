@@ -172,12 +172,6 @@
                     (let ((l '())) (maphash (lambda (k v) (push (cons k v) l)) h) (nreverse l))))
   (is (null (it:collect (it:iter (make-hash-table))))))
 
-(test iter-function
-  (let* ((i 0) (f (lambda () (if (< i 3) (values (incf i) t) (values nil nil)))))
-    (is (equal '(1 2 3) (it:collect (it:iter f)))))
-  (check-iterable (lambda () (let ((i 0)) (it:iter (lambda () (if (< i 3) (values (incf i) t) (values nil nil))))))
-                  '(1 2 3) :single-pass t))
-
 (defclass counter-seq (sequence standard-object)
   ((n :initarg :n :reader counter-n)))
 (defmethod sequence:length ((s counter-seq)) (counter-n s))

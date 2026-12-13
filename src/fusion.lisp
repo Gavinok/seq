@@ -783,27 +783,29 @@ Returns NIL (decline) for keywords that cannot be fused."
       (iterator `(fmap ,f ,seq ,@seqs))
       (t `(collect (fmap ,f ,seq ,@seqs) ',ty)))))
 
-(define-fusion-consumer any (pred it)
-  (multiple-value-bind (fb fd call) (fusion-fn-call pred)
-    (let ((res (gensym "RES")) (x (gensym "X")))
-      (fuse-loop it :pre `(,@fb (,res nil)) :decls fd
-                    :body (fuse-body (n top done)
-                            `(progn (tagbody ,top
-                                       (let ((,x ,n))
-                                         (when ,(funcall call x) (setq ,res t) (go ,done)))
-                                       (go ,top) ,done)
-                                    ,res))))))
+;;; Several iterables are zipped by FMAP with PRED, and the results tested by IDENTITY.
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun fuse-quantifier (kind pred seq seqs)
+    (multiple-value-bind (pred src) (if seqs
+                                        (values '#'identity `(fmap ,pred ,seq ,@seqs))
+                                        (values pred seq))
+      (multiple-value-bind (fb fd call) (fusion-fn-call pred)
+        (let* ((res (gensym "RES")) (v (gensym "V")) (x (gensym "X"))
+               (somep (member kind '(some notany))))
+          (fuse-loop src :pre `(,@fb (,res ,(not somep))) :decls fd
+                         :body (fuse-body (n top done)
+                                 `(progn (tagbody ,top
+                                            (let* ((,x ,n) (,v ,(funcall call x)))
+                                              ,(if somep
+                                                   `(when ,v (setq ,res ,v) (go ,done))
+                                                   `(unless ,v (setq ,res nil) (go ,done))))
+                                            (go ,top) ,done)
+                                         ,(if (member kind '(notany notevery)) `(not ,res) res)))))))))
 
-(define-fusion-consumer all (pred it)
-  (multiple-value-bind (fb fd call) (fusion-fn-call pred)
-    (let ((res (gensym "RES")) (x (gensym "X")))
-      (fuse-loop it :pre `(,@fb (,res t)) :decls fd
-                    :body (fuse-body (n top done)
-                            `(progn (tagbody ,top
-                                       (let ((,x ,n))
-                                         (unless ,(funcall call x) (setq ,res nil) (go ,done)))
-                                       (go ,top) ,done)
-                                    ,res))))))
+(macrolet ((def (name)
+             `(define-fusion-consumer ,name (pred seq &rest seqs)
+                (fuse-quantifier ',name pred seq seqs))))
+  (def some) (def every) (def notany) (def notevery))
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defun fuse-extremum (it keys better)
@@ -848,7 +850,7 @@ Returns NIL (decline) for keywords that cannot be fused."
                                      (go ,top) ,done)
                                   (values ,res ,found))))))
 
-;;; do-iter and ->>
+;;; do-iter
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defun fusion-expand-do-iter (var iterable body result &optional env)
@@ -883,12 +885,3 @@ DEFINE-FUSION-SOURCE) the whole chain is compiled into this one loop; other
 forms are walked in place when they are lists or simple-vectors, and through
 ITER otherwise.  BODY may start with declarations and may contain tags."
   (fusion-expand-do-iter var iterable body result env))
-
-(defmacro ->> (x &rest forms)
-  "Thread X through FORMS as the last argument: (->> x (f a) g) is (g (f a x)).
-A bare symbol G means (G x); #'F and (LAMBDA ...) forms are called with FUNCALL."
-  (cl:reduce (lambda (acc form)
-               (cond ((symbolp form) (list form acc))
-                     ((member (car form) '(function lambda)) (list 'funcall form acc))
-                     (t (append form (list acc)))))
-             forms :initial-value x))

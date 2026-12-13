@@ -19,7 +19,7 @@ source or adapter).
 - `seq:cursor` is one traversal with identity: `next`, `peek`, `size-hint` (remaining).
   `(iter cursor)` is a single-pass iterator that continues from the cursor. `next`/`peek`
   on an iterator is a `type-error` telling you to use `cursor`.
-- **Single-pass** sources read external state (`from-fn`, `iter` on a function, `lines`,
+- **Single-pass** sources read external state (`from-fn`, `lines`,
   `chars`, channels). They can be opened once; the second open signals
   `single-pass-error`. An adapter is single-pass when any of its `:sources` is, so
   `length`, `emptyp` and `cycle` check the mark before opening anything.
@@ -53,9 +53,9 @@ source or adapter).
 
 ## Conventions
 
-- The iterable is always the **last** argument so `->>` threads. Every adapter and
-  consumer calls `iter` on it, so lists, vectors, strings, hash tables and other
-  sequences work directly. Calls with keywords cannot be threaded.
+- Adapters take the iterable **last**. Every adapter and consumer calls `iter` on it,
+  so lists, vectors, strings, hash tables and other sequences work directly. Functions
+  are not iterables; wrap a NEXT thunk with `from-fn`.
 - Optional results are `(values x t)` / `(values nil nil)`.
 - Package `seq` is used through a local nickname (`(:local-nicknames (#:it #:seq))`).
   Inside `src/`, write `cl:map`, `cl:reduce` etc. when you mean CL's.
@@ -72,7 +72,7 @@ source or adapter).
 ## CL-compatible names
 
 Every `cl:` name that `seq` shadows (`map reduce count count-if count-if-not find find-if
-find-if-not position position-if position-if-not nth`) is a **superset of the CL
+find-if-not position position-if position-if-not some every notany notevery nth`) is a **superset of the CL
 function**: on lists, vectors and strings a call valid for `cl:` gives the same primary
 value and the same errors. `seq` adds any iterable as the sequence argument, extra return
 values (`find` returns `(values x found-p)`) and fusion.
@@ -92,7 +92,7 @@ Names with no compatible CL meaning were renamed and are no longer shadowed:
 |---|---|
 | lazy `map` | `fmap` (`(map 'seq:iterator ...)` expands to it) |
 | `(count it)` | `size` |
-| `min` / `max` | `minimum` / `maximum` (`min-by` / `max-by` unchanged) |
+| `min` / `max` | `minimum` / `maximum` (with `:key`) |
 | `last` | `last-elt` |
 | `inspect` | `tap` |
 | predicate `find` / `position` | `find-if` / `position-if` |

@@ -5,7 +5,8 @@
   ;; nickname, e.g. (:local-nicknames (#:it #:seq)) and then (it:map ...).
   ;; Each shadowed name is a superset of the CL function of the same name.
   (:shadow #:map #:reduce #:count #:count-if #:count-if-not #:find #:find-if
-           #:find-if-not #:position #:position-if #:position-if-not #:nth)
+           #:find-if-not #:position #:position-if #:position-if-not #:nth
+           #:some #:every #:notany #:notevery)
   (:export
    ;; core protocol
    #:iterator #:iteratorp #:make-iterator #:size-hint #:iter
@@ -24,11 +25,12 @@
    ;; consumers
    #:fold #:reduce #:for-each #:collect #:sum #:product #:size
    #:count #:count-if #:count-if-not #:find #:find-if #:find-if-not
-   #:position #:position-if #:position-if-not #:any #:all
-   #:minimum #:maximum #:min-by #:max-by #:last-elt #:nth
+   #:position #:position-if #:position-if-not
+   #:some #:every #:notany #:notevery
+   #:minimum #:maximum #:last-elt #:nth
    #:partition
    ;; macros / fusion
-   #:do-iter #:->> #:define-fusion-source
+   #:do-iter #:define-fusion-source
    ;; fusion extension API
    #:fusion-expand #:fusion-defer #:fusion-fn-call #:fusion-expand-consumer
    #:fusion-expand-do-iter))

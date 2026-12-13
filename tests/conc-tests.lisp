@@ -174,7 +174,7 @@
     (is (equal '(6 7) (it:collect (it:take-while (lambda (x) (< x 8)) (it:from-chan ch)))))
     (is (equal '(9 10) (drain ch))))
   (let ((ch (filled-channel '(1 2 3 4 5 6))))
-    (is (it:any #'evenp (it:from-chan ch)))
+    (is (it:some #'evenp (it:from-chan ch)))
     (is (equal '(3 4 5 6) (drain ch))))
   ;; the dynamic iterator keeps the same invariant
   (let* ((ch (filled-channel '(1 2 3 4 5 6))) (c (it:cursor (it:iter ch))))
@@ -197,12 +197,8 @@
   (is (equal '(10 24)
              (in-fiber (list (it:fold #'+ 0 (it:from-chan (filled-channel '(1 2 3 4))))
                              (it:reduce #'* (it:from-chan (filled-channel '(1 2 3 4))))))))
-  ;; ->> threads into a fused chain too
-  (is (= 12 (in-fiber (it:->> (filled-channel '(1 2 3 4))
-                              it:from-chan
-                              (it:filter #'evenp)
-                              (it:fmap (lambda (x) (* 2 x)))
-                              it:sum)))))
+  (is (= 12 (in-fiber (it:sum (it:fmap (lambda (x) (* 2 x))
+                                       (it:filter #'evenp (it:from-chan (filled-channel '(1 2 3 4))))))))))
 
 (test fiber-producer-consumer-pipeline
   (let ((a (conc:make-channel 4)) (b (conc:make-channel 4)) (res (conc:make-channel 1)))

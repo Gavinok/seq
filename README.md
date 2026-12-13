@@ -37,8 +37,8 @@ through a package-local nickname rather than `:use`:
 (in-package #:my-app)
 ```
 
-All examples below assume that nickname. The iterable is always the **last** argument,
-so everything threads with `->>`. Every function accepts anything `it:iter` understands:
+All examples below assume that nickname. Adapters take the iterable last. Every function
+accepts anything `it:iter` understands:
 lists, vectors, strings, hash tables, streams' `lines`, other sequences, iterators.
 
 ## Quick tour
@@ -54,7 +54,8 @@ lists, vectors, strings, hash tables, streams' `lines`, other sequences, iterato
 (it:collect (it:chars (make-string-input-stream "hey")) 'string) ; => "hey"
 ```
 
-Also `from-fn` (a thunk returning `(values x ok)`), `once`, `empty`, `lines` (a stream's lines),
+Also `from-fn` (a thunk returning `(values x ok)`; single-pass, and a bare function is not
+iterable), `once`, `empty`, `lines` (a stream's lines),
 and `iter` on lists, vectors, strings, hash tables (yields `(key . value)`) and any sequence.
 
 ### Adapters (lazy)
@@ -85,12 +86,13 @@ Also `filter-map`, `map-while`, `take-while`, `skip-while`, `chain`, `flatten`, 
 (it:position-if #'evenp '(1 3 4))                     ; => 2
 (it:minimum '(3 1 2))                                 ; => 1, T
 (it:minimum '())                                      ; => NIL, NIL
-(it:max-by #'length '("a" "abc" "ab"))                ; => "abc", T
+(it:maximum '("a" "abc" "ab") :key #'length)         ; => "abc", T
 (it:partition #'evenp (it:range 6))                   ; => (0 2 4), (1 3 5)
-(it:any #'oddp '(2 4 5))                              ; => T   (also all)
+(it:some #'oddp '(2 4 5))                             ; => T
+(it:every #'< '(1 2 3) (it:range 2 nil))              ; => T   lock-step, like cl:every
 ```
 
-Also `reduce` (with `cl:reduce` semantics), `for-each`, `min-by`, `maximum`, `last-elt`, `nth`.
+Also `reduce` (with `cl:reduce` semantics), `for-each`, `notany`, `notevery`, `last-elt`, `nth`.
 Optional results are `(values x t)` or `(values nil nil)`.
 
 ### Collecting into types
@@ -104,15 +106,9 @@ Optional results are `(values x t)` or `(values nil nil)`.
 
 `simple-vector` and any sequence type specifier also work; an exact size hint preallocates.
 
-### `->>`, `do-iter`, cursors
+### `do-iter`, cursors
 
 ```lisp
-(it:->> (it:range)
-        (it:filter #'oddp)
-        (it:fmap (lambda (x) (* x x)))
-        (it:take 4)
-        it:collect)                                   ; => (1 9 25 49)
-
 (it:do-iter (x (it:range) :never)                     ; like dolist, with a nil block
   (when (> x 3) (return x)))                          ; => 4
 
@@ -139,21 +135,21 @@ Each traversal recomputes the elements (nothing is cached; `collect` if that is 
 `it:peek` looks at the next element without taking it. `next` and `peek` only accept cursors.
 
 **Single-pass sources** read external state, so they can be traversed once: `from-fn`,
-`iter` on a function, `lines`, `chars`, and channels (`seq/conc`). A second traversal signals
+`lines`, `chars`, and channels (`seq/conc`). A second traversal signals
 `seq:single-pass-error` instead of silently yielding nothing; `collect` the source first
 if you need it twice. Adapters over a single-pass source are single-pass too.
 
 ### Using `cl:` functions on iterators
 
 Every shadowed name (`map reduce count count-if count-if-not find find-if find-if-not
-position position-if position-if-not nth`) is a superset of the `cl:` function: a call valid
+position position-if position-if-not some every notany notevery nth`) is a superset of the `cl:` function: a call valid
 for `cl:` takes the same arguments and gives the same primary value and errors. `seq` adds
 any iterable as the sequence argument, fusion, and extra values (`find` returns
 `(values x found-p)`). Names with no CL meaning were renamed instead of shadowed: lazy `map`
 is `fmap` (`(it:map 'it:iterator f ...)` is the same), `count` of everything is `size`,
 `min`/`max` are `minimum`/`maximum`, `last` is `last-elt`, `inspect` is `tap`, and the
-predicate forms are `find-if`/`position-if`. `->>` cannot thread calls that need keyword
-arguments, since the iterable must be last.
+predicate forms are `find-if`/`position-if`. For threading, use a library such as arrows or
+serapeum.
 
 ```lisp
 (reduce #'+ (it:fmap #'1+ (it:range 5)))                              ; => 15
@@ -246,7 +242,7 @@ in a fiber must not contain yield points (a conc restriction). Run the tests wit
 ## How it works: three tiers
 
 1. **Fused** (about 1.2-1.4x a hand loop, 3-4x for the zip case; no allocation). Compiler macros on the consumers (`fold reduce for-each collect sum product
-   size find find-if position position-if any all minimum maximum last-elt nth`) and on `do-iter` see a literal chain and
+   size find find-if position position-if some every notany notevery minimum maximum last-elt nth`) and on `do-iter` see a literal chain and
    rewrite it into a single `tagbody` loop with no iterator allocation. Sources `range repeat
    iterate once empty unfold from-fn` and adapters `fmap filter filter-map map-while take
    take-while skip skip-while step-by enumerate tap zip chain` fuse; anything else is

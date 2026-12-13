@@ -320,21 +320,37 @@ a sequence type specifier).  Stops at the shortest input."
          nil)
         ((eq result-type 'iterator) (apply #'fmap f seq seqs))
         (t (collect (apply #'fmap f seq seqs) result-type))))
-(defun any (pred it)
-  "T when some element of IT satisfies PRED (stops at the first), else NIL."
-  (let ((p (ensure-fn pred)) (src (iter it)))
-    (declare (function p))
-    (block any
-      (%do-fold (x src) (when (funcall p x) (return-from any t)))
-      nil)))
+;;; SOME/EVERY/NOTANY/NOTEVERY: one iterable is walked directly; several are
+;;; zipped by FMAP (stopping at the shortest) and the results tested.
+(defun some (predicate seq &rest seqs)
+  "Like CL:SOME, but the sequences may be any iterables: the first non-nil
+result of PREDICATE on lock-step elements, or NIL.  Stops at the first hit."
+  (if seqs
+      (some #'identity (apply #'fmap predicate seq seqs))
+      (let ((p (ensure-fn predicate)) (src (iter seq)))
+        (declare (function p))
+        (block some
+          (%do-fold (x src) (let ((v (funcall p x))) (when v (return-from some v))))
+          nil))))
 
-(defun all (pred it)
-  "T when every element of IT satisfies PRED (stops at the first failure), else NIL."
-  (let ((p (ensure-fn pred)) (src (iter it)))
-    (declare (function p))
-    (block all
-      (%do-fold (x src) (unless (funcall p x) (return-from all nil)))
-      t)))
+(defun every (predicate seq &rest seqs)
+  "Like CL:EVERY, but the sequences may be any iterables: T unless PREDICATE
+returns NIL on some lock-step elements.  Stops at the first failure."
+  (if seqs
+      (every #'identity (apply #'fmap predicate seq seqs))
+      (let ((p (ensure-fn predicate)) (src (iter seq)))
+        (declare (function p))
+        (block every
+          (%do-fold (x src) (unless (funcall p x) (return-from every nil)))
+          t))))
+
+(defun notany (predicate seq &rest seqs)
+  "Like CL:NOTANY, but the sequences may be any iterables."
+  (not (apply #'some predicate seq seqs)))
+
+(defun notevery (predicate seq &rest seqs)
+  "Like CL:NOTEVERY, but the sequences may be any iterables."
+  (not (apply #'every predicate seq seqs)))
 
 (defun extremum (key it better)
   "The element of IT whose KEY (NIL for the element itself) is best by the
@@ -357,14 +373,6 @@ returns (values x ok), ok being NIL for an empty IT."
   "Element of IT with the largest KEY (default: itself) under numeric >;
 returns (values x ok), ok being NIL for an empty IT."
   (extremum key it #'>))
-
-(defun min-by (f it)
-  "Element of IT minimising the key function F under <; (values x ok)."
-  (extremum f it #'<))
-
-(defun max-by (f it)
-  "Element of IT maximising the key function F under >; (values x ok)."
-  (extremum f it #'>))
 
 (defun last-elt (it)
   "The last element of IT: (values x t), or (values nil nil) when empty."
