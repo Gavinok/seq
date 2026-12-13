@@ -163,11 +163,13 @@ are always scanned forwards (see %REVERSE-SCAN-P)."
     nil))
 
 (defun %both-tests-error ()
-  (error "can't specify both :TEST and :TEST-NOT"))
+  ;; CLHS 17.2.1 leaves this undefined, so it is always an error, even with a NIL test.
+  (error "Both :TEST and :TEST-NOT were supplied (undefined in CLHS 17.2.1)."))
 
-(defun %item-matcher (item test test-not)
-  "A function of one (keyed) element: CL's (TEST ITEM element), as for CL:FIND."
-  (cond ((and test test-not)
+(defun %item-matcher (item test test-not &optional both)
+  "A function of one (keyed) element: CL's (TEST ITEM element), as for CL:FIND.
+BOTH is true when :TEST and :TEST-NOT were both supplied."
+  (cond ((or both (and test test-not))
          (%both-tests-error))
         (test (let ((test (ensure-fn test)))
                 (declare (function test))
@@ -214,12 +216,13 @@ are always scanned forwards (see %REVERSE-SCAN-P)."
           (%scan seq start end nil t #'visit)))
     n))
 
-(defun find (item seq &key key test test-not (start 0) end from-end)
+(defun find (item seq &key key (test nil test-p) (test-not nil test-not-p)
+            (start 0) end from-end)
   "Like CL:FIND, but SEQ may be any iterable.  Returns (values element found-p),
 so a found NIL can be told from a miss.  With :FROM-END on an iterator the whole
 iterator is scanned and the last match kept."
   (multiple-value-bind (x found)
-      (%find-core (%item-matcher item test test-not) key seq start end from-end)
+      (%find-core (%item-matcher item test test-not (and test-p test-not-p)) key seq start end from-end)
     (values x found)))
 
 (defun find-if (pred seq &key key (start 0) end from-end)
@@ -232,10 +235,11 @@ iterator is scanned and the last match kept."
   (multiple-value-bind (x found) (%find-core (%pred-matcher pred t) key seq start end from-end)
     (values x found)))
 
-(defun position (item seq &key key test test-not (start 0) end from-end)
+(defun position (item seq &key key (test nil test-p) (test-not nil test-not-p)
+                (start 0) end from-end)
   "Like CL:POSITION, but SEQ may be any iterable.  The index is relative to the
 start of SEQ, not to :START."
-  (nth-value 2 (%find-core (%item-matcher item test test-not) key seq start end from-end)))
+  (nth-value 2 (%find-core (%item-matcher item test test-not (and test-p test-not-p)) key seq start end from-end)))
 
 (defun position-if (pred seq &key key (start 0) end from-end)
   "Like CL:POSITION-IF, but SEQ may be any iterable.  The index is relative to the
@@ -247,10 +251,11 @@ start of SEQ, not to :START."
 the start of SEQ, not to :START."
   (nth-value 2 (%find-core (%pred-matcher pred t) key seq start end from-end)))
 
-(defun count (item seq &key key test test-not (start 0) end from-end)
+(defun count (item seq &key key (test nil test-p) (test-not nil test-not-p)
+             (start 0) end from-end)
   "Like CL:COUNT, but SEQ may be any iterable (:FROM-END is accepted and has no effect)."
   (declare (ignore from-end))
-  (%count-core (%item-matcher item test test-not) key seq start end))
+  (%count-core (%item-matcher item test test-not (and test-p test-not-p)) key seq start end))
 
 (defun count-if (pred seq &key key (start 0) end from-end)
   "Like CL:COUNT-IF, but SEQ may be any iterable (:FROM-END is accepted and has no effect)."

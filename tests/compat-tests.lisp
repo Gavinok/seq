@@ -214,26 +214,28 @@ a list of (keyword value...) where :absent leaves the keyword out."
       (is (equal (nth n data) (it:nth n (it:iter data)))))
     (is (equal (nth 1 data) (it:nth 1 (coerce data 'simple-vector))))))
 
-(test both-tests-match-sbcl
-  ;; CLHS 17.2.1 leaves both :TEST and :TEST-NOT unspecified; follow SBCL's cl:
-  ;; functions: a compile-time WARNING for literal functions, an error at run time,
-  ;; and a NIL :TEST counts as not supplied.
-  (let ((keys (opaque (list :test #'eql :test-not #'eql))))
-    (dolist (f (list #'it:find #'it:position #'it:count #'find #'position #'count))
+(test both-tests-always-signal
+  ;; CLHS 17.2.1 leaves both :TEST and :TEST-NOT undefined, so seq always signals,
+  ;; even when one is NIL, and fusion declines rather than picking one.
+  (dolist (keys (list (list :test #'eql :test-not #'eql)
+                      (list :test nil :test-not #'eql)
+                      (list :test #'eql :test-not nil)))
+    (dolist (f (list #'it:find #'it:position #'it:count))
       (dolist (xs (list '(1 2) (it:range 3)))
-        (handler-case (progn (apply f 1 xs keys) (fail "no error from ~S" f))
+        (handler-case (progn (apply f 1 xs (opaque keys)) (fail "no error from ~S ~S" f keys))
           (simple-error (e)
-            (is (search "can't specify both :TEST and :TEST-NOT" (princ-to-string e))))))))
-  (is (eql 2 (it:find 1 (opaque '(1 2)) :test nil :test-not #'eql)))
+            (is (search "Both :TEST and :TEST-NOT" (princ-to-string e))))))))
   (dolist (form '((lambda (xs) (it:find 1 xs :test #'eql :test-not #'eql))
-                  (lambda (xs) (it:count 1 xs :test 'eql :test-not 'eql))))
+                  (lambda (xs) (it:count 1 xs :test nil :test-not #'eql))))
     (let ((warned nil))
       (handler-bind ((warning (lambda (w)
-                                (when (search "can't specify both" (princ-to-string w))
+                                (when (search "Both :TEST and :TEST-NOT" (princ-to-string w))
                                   (setf warned t))
                                 (muffle-warning w))))
-        (compile nil form))
-      (is-true warned))))
+        (is (eq :error (outcome (compile nil form) (it:range 3)))))
+      (is-true warned)))
+  (dolist (f (list #'find #'position #'count))
+    (signals error (apply f 1 (it:range 3) (opaque (list :test #'eql :test-not #'eql))))))
 
 (test compat-both-tests-signal
   (dolist (kind '(:list :vector :string))
