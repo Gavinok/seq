@@ -1,9 +1,12 @@
 ;;;; Integration with ../conc: channels as iterator sources and sinks, on threads and fibers.
 ;;;;
-;;;;   (iter ch)                  an iterator over a channel: NEXT is RECV, FOLD loops RECV
+;;;;   (iter ch)                  a fresh single-pass iterator over a channel: each traversal is a
+;;;;                              RECV loop (a second traversal of the same value signals
+;;;;                              SINGLE-PASS-ERROR; call ITER on the channel again instead)
 ;;;;   (from-chan ch)             same, but a recognized fusion source: in a fused chain RECV is
 ;;;;                              inlined, e.g. (sum (map f (from-chan ch))) is one loop
 ;;;;   (send-all iterable ch &key close)   send every element, optionally close afterwards
+;;;;                              (one traversal of ITERABLE; re-iterable ones may be sent again)
 ;;;;
 ;;;; Inside fibers (CONC:SPAWN-FIBER, FIBER-LAMBDA, DEFGO) the CPS transformer never runs compiler
 ;;;; macros, but consults CONC:DEFINE-CPS-MACRO for any operator.  Every fusable consumer, DO-ITER
@@ -18,7 +21,7 @@
 (defmethod iter ((ch conc:channel))
   "A single-pass iterator over CH (each call to ITER makes a new one, so the
 channel itself can be iterated again: later traversals see later values).  Its
-NEXT is an ordinary closure calling RECV, so inside a fiber it blocks the worker
+traversal is an ordinary closure calling RECV, so inside a fiber it blocks the worker
 thread instead of parking.  In fibers, use (FROM-CHAN CH) as the source of a
 literal chain instead."
   (%stepper () (conc:recv ch) :single-pass t))

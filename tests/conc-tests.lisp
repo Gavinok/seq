@@ -41,21 +41,44 @@
 (test iter-channel-methods
   (let ((it (it:iter (filled-channel '(1 2 3 4)))))
     (is (typep it 'it:iterator))
-    (is (equal '(1 t) (multiple-value-list (it:next it))))
-    (is (equal '(2 3 4) (funcall #'it:collect it)))
-    (is (equal '(nil nil) (multiple-value-list (it:next it)))))
+    (is (equal '(1 2 3 4) (it:collect it)))
+    (signals it:single-pass-error (it:collect it)))
   (is (= 10 (funcall #'it:sum (it:iter (filled-channel '(1 2 3 4))))))
   (is (null (funcall #'it:collect (it:iter (filled-channel '())))))
   (is (equal '(2 4) (funcall #'it:collect
                              (it:filter #'evenp (it:from-chan (filled-channel '(1 2 3 4)))))))
   (signals type-error (it:from-chan 42)))
 
-(test iter-channel-interleaves-next-and-fold
-  (let ((it (it:iter (filled-channel '(1 2 3 4 5)))))
-    (is (= 1 (it:next it)))
-    (is (= 2 (funcall #'it:find #'evenp it)))
-    (is (= 3 (it:next it)))
-    (is (equal '(4 5) (funcall #'it:collect it)))))
+(test channel-iterators-are-single-pass
+  (dolist (make (list #'it:iter #'it:from-chan))
+    (let* ((ch (conc:make-channel 8)) (it (funcall make ch)))
+      (conc:send ch 1) (conc:send ch 2)
+      (is (equal '(1 2) (progn (conc:close-channel ch) (it:collect it))))
+      (signals it:single-pass-error (it:collect it))
+      (signals it:single-pass-error (it:sum it))))
+  ;; a fresh ITER on the same channel sees later values
+  (let ((ch (conc:make-channel 8)))
+    (conc:send ch 1) (conc:send ch 2)
+    (is (equal '(1) (it:collect (it:take 1 (it:iter ch)))))
+    (conc:send ch 3) (conc:close-channel ch)
+    (is (equal '(2 3) (it:collect (it:from-chan ch))))))
+
+(test channel-cursor-peek
+  (let* ((ch (filled-channel '(1 2 3 4 5))) (c (it:cursor (it:iter ch))))
+    (is (equal '(1 t) (multiple-value-list (it:peek c))))
+    (is (equal '(1 t) (multiple-value-list (it:peek c))))
+    (is (= 1 (it:next c)))
+    (is (= 2 (it:next c)))
+    (is (= 3 (it:find #'oddp c)))
+    (is (equal '(4 5) (it:collect c)))
+    (is (equal '(nil nil) (multiple-value-list (it:next c))))))
+
+(test send-all-reiterable-twice
+  (let ((ch (conc:make-channel 16))
+        (src (it:map #'1+ (it:range 3))))
+    (it:send-all src ch)
+    (it:send-all src ch :close t)
+    (is (equal '(1 2 3 1 2 3) (drain ch)))))
 
 ;;; fusion of channel sources
 
@@ -154,9 +177,9 @@
     (is (it:any #'evenp (it:from-chan ch)))
     (is (equal '(3 4 5 6) (drain ch))))
   ;; the dynamic iterator keeps the same invariant
-  (let* ((ch (filled-channel '(1 2 3 4 5 6))) (it (it:iter ch)))
-    (is (= 2 (funcall #'it:find #'evenp it)))
-    (is (equal '(3 4) (funcall #'it:collect (it:take 2 it))))
+  (let* ((ch (filled-channel '(1 2 3 4 5 6))) (c (it:cursor (it:iter ch))))
+    (is (= 2 (funcall #'it:find #'evenp c)))
+    (is (equal '(3 4) (funcall #'it:collect (it:take 2 c))))
     (is (equal '(5 6) (drain ch)))))
 
 ;;; fibers
@@ -244,9 +267,9 @@
     (unwind-protect
          (let ((chans (loop repeat n collect (conc:make-channel 0))))
            (dolist (ch chans)
-             (conc:pexec (:fiber t :scheduler sched)
+             (conc:spawn* (:fiber t :scheduler sched)
                (conc:send res (it:sum (it:map (lambda (x) (* 2 x)) (it:from-chan ch))))))
-           (conc:pexec (:fiber t :scheduler sched)
+           (conc:spawn* (:fiber t :scheduler sched)
              (dolist (ch chans)
                (it:send-all '(1 2 3) ch :close t)))
            (is (= (* n 12) (loop repeat n sum (await res)))))
@@ -257,10 +280,10 @@
         (a (conc:make-channel 0)) (b (conc:make-channel 0)) (res (conc:make-channel 1)))
     (unwind-protect
          (progn
-           (conc:pexec (:fiber t :scheduler sched) (it:send-all (it:range 500) a :close t))
-           (conc:pexec (:fiber t :scheduler sched)
+           (conc:spawn* (:fiber t :scheduler sched) (it:send-all (it:range 500) a :close t))
+           (conc:spawn* (:fiber t :scheduler sched)
              (it:send-all (it:filter #'evenp (it:from-chan a)) b :close t))
-           (conc:pexec (:fiber t :scheduler sched)
+           (conc:spawn* (:fiber t :scheduler sched)
              (conc:send res (it:sum (it:from-chan b))))
            (is (= (loop for i below 500 when (evenp i) sum i) (await res))))
       (conc:scheduler-shutdown sched :wait nil))))
