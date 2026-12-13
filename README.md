@@ -2,7 +2,9 @@
 
 Lazy, Rust-style iterators for Common Lisp that are also real CL sequences.
 
-- One iterator type, `seq:iterator`, a subclass of `cl:sequence`.
+- One iterator type, `seq:iterator`, a subclass of `cl:sequence`. An iterator is an immutable,
+  re-iterable lazy value (like C#'s `IEnumerable` or Kotlin's `Sequence`): every traversal starts
+  from the beginning. A `seq:cursor` steps through one traversal with `next` and `peek`.
 - Sources, adapters and consumers in the style of Rust's `Iterator` / Clojure's seq library.
 - A literal chain such as `(sum (map f (filter p (range n))))` is compiled into one loop.
 - `cl:reduce`, `cl:find-if`, `cl:remove-if`, `cl:map`, `loop … being the elements of` etc. work on iterators.
@@ -101,7 +103,7 @@ Optional results are `(values x t)` or `(values nil nil)`.
 
 `simple-vector` and any sequence type specifier also work; an exact size hint preallocates.
 
-### `->>`, `do-iter`, `peek`
+### `->>`, `do-iter`, cursors
 
 ```lisp
 (it:->> (it:range)
@@ -113,14 +115,32 @@ Optional results are `(values x t)` or `(values nil nil)`.
 (it:do-iter (x (it:range) :never)                     ; like dolist, with a nil block
   (when (> x 3) (return x)))                          ; => 4
 
-(let ((i (it:range 2)))
-  (list (multiple-value-list (it:peek i))             ; (0 T)  doesn't consume
-        (multiple-value-list (it:next i))             ; (0 T)
-        (multiple-value-list (it:next i))             ; (1 T)
-        (multiple-value-list (it:next i))))           ; (NIL NIL)
+(let ((c (it:cursor (it:range 2))))
+  (list (multiple-value-list (it:peek c))             ; (0 T)  doesn't take it
+        (multiple-value-list (it:next c))             ; (0 T)
+        (multiple-value-list (it:next c))             ; (1 T)
+        (multiple-value-list (it:next c))))           ; (NIL NIL)
+
+;; read a header, then process the rest: a cursor is itself iterable and continues
+(let ((c (it:cursor '(:sum 1 2 3))))
+  (list (it:next c) (it:sum c)))                      ; => (:SUM 6)
 ```
 
-`it:next` returns `(values x ok)`. `peek` works on any iterator.
+An iterator holds no position, so using it twice gives the same elements twice:
+
+```lisp
+(let ((squares (it:map (lambda (x) (* x x)) (it:range 5))))
+  (list (it:sum squares) (it:collect squares)))       ; => (30 (0 1 4 9 16))
+```
+
+Each traversal recomputes the elements (nothing is cached; `collect` if that is expensive).
+`it:cursor` gives you one traversal with a position: `it:next` returns `(values x ok)`,
+`it:peek` looks at the next element without taking it. `next` and `peek` only accept cursors.
+
+**Single-pass sources** read external state, so they can be traversed once: `from-fn`,
+`iter` on a function, `lines`, `chars`, and channels (`seq/conc`). A second traversal signals
+`seq:single-pass-error` instead of silently yielding nothing; `collect` the source first
+if you need it twice. Adapters over a single-pass source are single-pass too.
 
 ### Using `cl:` functions on iterators
 
@@ -131,6 +151,8 @@ Optional results are `(values x t)` or `(values nil nil)`.
 (some (lambda (x) (and (> x 5) x)) (it:range))                       ; => 6
 (it:collect (it:take 3 (remove-if #'evenp (it:range))))              ; => (1 3 5)  lazy
 (length (it:range 7))                                                ; => 7  (exact size hint)
+(let ((s (it:filter #'evenp (it:range 10))))
+  (list (length s) (count-if #'plusp s)))                            ; => (5 4)  each call traverses
 (map 'list #'1+ (it:range 3))                                        ; => (1 2 3)
 (it:collect (map 'it:iterator #'1+ (it:take 3 (it:range))))          ; => (1 2 3)
 (loop for x being the elements of (it:range 3) collect x)            ; => (0 1 2)
@@ -140,16 +162,23 @@ See the [support matrix](#cl-interop-support-matrix) for the full list.
 
 ### Extending
 
-Add a source by writing an `iter` method that returns an iterator. `make-iterator` takes a
-`next` function returning `(values x ok)`, and optionally `:fold` and `:size-hint` (see the
-header of `src/iterator.lisp`):
+Add a source by writing an `iter` method that returns an iterator. `make-iterator` takes
+**openers**: `:next` is a function of no arguments, called once per traversal, that sets up
+that traversal's state and returns a `next` thunk returning `(values x ok)`. Optionally,
+`:fold` is an opener for a faster push path, `:size-hint` returns `(values lower upper)` for a
+full traversal, and `:single-pass t` marks a source that reads external state (see the header
+of `src/iterator.lisp`). Parameters live outside the opener, per-traversal state inside it:
 
 ```lisp
-(defstruct counter (n 0))
-(defmethod it:iter ((c counter))
-  (it:make-iterator (lambda () (values (incf (counter-n c)) t))))
+(defstruct countdown (from 3))
+(defmethod it:iter ((c countdown))
+  (it:make-iterator
+   :next (lambda ()
+           (let ((n (countdown-from c)))           ; fresh state for every traversal
+             (lambda () (if (plusp n) (values (prog1 n (decf n)) t) (values nil nil)))))
+   :size-hint (lambda () (let ((n (countdown-from c))) (values n n)))))
 
-(it:collect (it:take 3 (it:map #'1+ (make-counter))))   ; => (2 3 4)
+(it:collect (it:map #'1+ (make-countdown)))     ; => (4 3 2)
 ```
 
 To let literal chains over your source fuse into a loop, register it with
@@ -178,8 +207,8 @@ The docstring of `define-fusion-source` and the `fusion-*` helpers cover sub-for
 `(asdf:load-system :seq/conc)` integrates with [`../conc`](../conc) (Go-style channels and
 fibers). It needs `conc.asd` to be findable by ASDF.
 
-- `(iter ch)` iterates over a channel. `next` is `recv`, and early exit leaves the
-  remaining values receivable.
+- `(iter ch)` iterates over a channel: a fresh single-pass iterator per call, pulling with
+  `recv`. Early exit leaves the remaining values receivable.
 - `(from-chan ch)` is the same, but it is also a **fusion source**: in a fused chain `recv` is inlined
   into the loop.
 - `(send-all iterable ch &key close)` sends every element, optionally closing the channel afterwards.
@@ -249,28 +278,30 @@ With `seq/conc`, channel cost dominates (about 300–400 ns per message), so a f
 
 ## `cl:` interop support matrix
 
-Iterators are single-pass CL sequences: every function below **consumes** the iterator it is
-given; results are lazy only where noted. "Exact" means the size hint has lower = upper
-(e.g. `range n`, `take n` of an exact source, vector/list sources).
+Iterators are re-iterable CL sequences: every function below runs its own traversal and leaves
+the iterator unchanged, so you can call several on the same iterator. A single-pass iterator
+supports one call; the next signals `seq:single-pass-error`. Results are lazy only where noted.
+"Exact" means the size hint has lower = upper (e.g. `range n`, `take n` of an exact source,
+vector/list sources).
 
 | cl: function | Behaviour on an iterator |
 |---|---|
-| `reduce` (`:key :start :end :initial-value`) | **consumes** via fold, no length needed. `:from-end` buffers. Empty → `(funcall f)`. |
-| `find`, `find-if`, `find-if-not`, `position`, `position-if`, `position-if-not` | Stops at the match: works on infinite sources and leaves the iterator just after it. `:key :test :test-not :start :end` work; `:from-end` buffers (finite only). |
+| `reduce` (`:key :start :end :initial-value`) | one fold traversal, no length needed. `:from-end` buffers. Empty → `(funcall f)`. |
+| `find`, `find-if`, `find-if-not`, `position`, `position-if`, `position-if-not` | Stops at the match: works on infinite sources. `:key :test :test-not :start :end` work; `:from-end` buffers (finite only). |
 | `some`, `every`, `notany`, `notevery` | Lazy early exit, including several sequences; works on infinite sources. |
-| `count`, `count-if`, `count-if-not` | consumes |
+| `count`, `count-if`, `count-if-not` | one traversal |
 | `remove`, `delete`, `substitute`, `nsubstitute` and `-if`/`-if-not` (`:count :start :end :key :test`) | **Lazy**: returns an iterator; `(take n (remove-if … (range)))` works. Only `:from-end` + `:count` buffers. |
 | `subseq` | **Lazy** iterator; a source shorter than `end` gives a shorter result rather than an error. |
 | `map 'seq:iterator`, `concatenate 'seq:iterator`, `merge 'seq:iterator` | **Lazy** iterator; sources may be infinite. |
-| `map 'list`, `concatenate 'list`, `merge 'list`, `coerce … 'list` | consumes; no length needed |
-| `map 'vector` / `concatenate 'vector` / `merge 'vector` / `coerce … 'vector` (also `'simple-vector`, `'string`) | consumes; **needs an exact size hint**, otherwise `protocol-unimplemented` (use `seq:collect`). |
-| `loop … being the elements of`, `sb-sequence:dosequence` | Lazy, one element at a time; infinite sources fine; `return` leaves the iterator positioned. |
+| `map 'list`, `concatenate 'list`, `merge 'list`, `coerce … 'list` | one traversal; no length needed |
+| `map 'vector` / `concatenate 'vector` / `merge 'vector` / `coerce … 'vector` (also `'simple-vector`, `'string`) | one traversal; **needs an exact size hint**, otherwise `protocol-unimplemented` (use `seq:collect`). |
+| `loop … being the elements of`, `sb-sequence:dosequence` | Lazy, one element at a time; infinite sources fine. |
 | `mismatch` (`:from-end :start1 :end1 :start2 :end2 :test :test-not :key`) | Lock-step and lazy; the other argument may be any sequence or iterator. `:from-end` buffers. |
 | `search` | buffers iterator arguments |
-| `sort`, `stable-sort`, `reverse`, `nreverse`, `remove-duplicates`, `delete-duplicates` | consume into a vector, operate, return an iterator over the result |
-| `copy-seq` | buffers the remaining elements; the original stays usable and the copy is independent |
-| `length` | exact size hint only, doesn't consume; otherwise signals `sequence:protocol-unimplemented` |
-| `emptyp` | via `seq:peek`, doesn't consume |
+| `sort`, `stable-sort`, `reverse`, `nreverse`, `remove-duplicates`, `delete-duplicates` | collect into a vector, operate, return an iterator over the result |
+| `copy-seq` | a snapshot: computes the elements once into a vector and returns an iterator over it |
+| `length` | exact size hint when there is one; otherwise counts a traversal (never returns on an infinite source). A single-pass iterator without an exact hint signals `sequence:protocol-unimplemented` instead of consuming itself |
+| `emptyp` | from the size hint, else by starting a traversal |
 | `elt`, `(setf elt)`, `fill`, `replace` with an iterator target | signal `protocol-unimplemented` (no random access, read-only) |
 
 SBCL checks `:start`/`:end` against `length` before generic dispatch for some functions, so
@@ -282,18 +313,22 @@ these keywords fail on iterators **without an exact size hint**:
 
 `find`, `position` and `reduce` never need the length, so `:start`, `:end` and `:from-end`
 always work there. Elsewhere use `seq:skip` / `seq:take` instead of `:start`/`:end`. With an
-exact hint everything works. `seq:peek` and `:from-end`-style buffering leave the source
-iterator drained (don't reuse it afterwards); `equal`/`equalp` compare iterators by identity.
+exact hint everything works. `equal`/`equalp` compare iterators by identity.
 
 ## Limitations
 
-- **Single-pass.** An iterator is consumed as you use it. To traverse twice, `collect` it
-  or call `iter` on the original data again. There are no memoized/cached lazy sequences.
+- **Re-traversal recomputes.** Using an iterator twice runs the whole pipeline twice,
+  including side effects in `map`/`inspect` functions. `collect` it to compute once.
+- **Holding an iterator holds its source.** An iterator over a big list keeps the list alive
+  for as long as the iterator is reachable, since another traversal might need it. Elements
+  computed by adapters are never retained.
+- **Single-pass sources** (`from-fn`, functions, `lines`, `chars`, channels) can be traversed
+  once; a second traversal signals `seq:single-pass-error`.
 - **No memoized seqs, on purpose.** A Clojure-style `lazy-seq` that caches realised cells
   keeps the head alive; under SBCL's conservative stack scanning the head stays reachable
   from the stack and the whole realised sequence is retained. In the POC the unchunked
-  lazy-seq exhausted the heap at 10M elements, so the core has none. (`cycle` buffers only
-  its first pass.)
+  lazy-seq exhausted the heap at 10M elements, so the core has none. (`cycle` replays a
+  re-iterable source and buffers only the first pass of a single-pass one.)
 - **SBCL only** for the `cl:` integration (it uses `sb-sequence`). The `seq:` API itself
   doesn't depend on that, but the system as written loads `sequence.lisp` unconditionally.
 - **SBCL 2.6.11 generic-dispatch bug.** A fresh generic function with methods on both a user
@@ -315,6 +350,7 @@ iterator drained (don't reuse it afterwards); `equal`/`equalp` compare iterators
 ```sh
 ./test.ros               # all suites; fails on test failure or compiler WARNING
 ./test.ros --conc        # also the ../conc integration
+./test.ros --suite adapters-tests   # only the named suite(s)
 
 ./bench.ros lib          # library vs hand loops (N = 10M); ./bench.ros lib 1000000 for a quick run
 ./bench.ros poc          # the original proof-of-concept approaches
