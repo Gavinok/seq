@@ -8,6 +8,11 @@
 (declaim (notinline sink))
 (defun sink (x) x)
 
+(defun gen (n)
+  "A single-pass iterator over 0 .. N-1 with no size hint."
+  (let ((i 0))
+    (it:from-fn (lambda () (if (< i n) (values (prog1 i (incf i)) t) (values nil nil))))))
+
 (defmacro signals* (condition form)
   "SIGNALS, with FORM's value used so the compiler cannot flush a pure CL call."
   `(signals ,condition (sink ,form)))
@@ -17,18 +22,35 @@
   (is (= 3 (length (it:take 3 (it:range)))))
   (is (= 0 (length (it:empty))))
   (let ((i (it:range 4)))
-    (it:next i)
-    (is (= 3 (length i))))
-  (signals* sb-sequence:protocol-unimplemented (length (inexact 10)))
-  (signals* sb-sequence:protocol-unimplemented (length (it:range)))
-  (handler-case (length (inexact 10))
-    (sb-sequence:protocol-unimplemented (c)
-      (is (search "size hint" (princ-to-string c)))))
+    (is (= 4 (length i)))
+    (is (= 4 (length i))))
+  ;; without an exact hint a re-iterable iterator is counted, as often as asked
+  (let ((i (inexact 10)))
+    (is (= 5 (length i)))
+    (is (= 5 (length i))))
+  (is (= 0 (length (it:filter #'evenp (it:empty)))))
+  ;; a single-pass iterator without an exact hint is not counted (that would consume it)
+  (let ((g (gen 4)))
+    (signals* sb-sequence:protocol-unimplemented (length g))
+    (handler-case (length g)
+      (sb-sequence:protocol-unimplemented (c)
+        (is (search "single-pass" (princ-to-string c)))))
+    (is (equal '(0 1 2 3) (lst g))))
   (is (null (sb-sequence:emptyp (it:range 3))))
   (is (sb-sequence:emptyp (it:empty)))
   (let ((i (it:range 3)))
     (is (not (sb-sequence:emptyp i)))
-    (is (equal '(0 1 2) (lst i)))))
+    (is (equal '(0 1 2) (lst i))))
+  (is (not (sb-sequence:emptyp (inexact 5))))
+  (is (sb-sequence:emptyp (it:filter #'evenp '(1 3))))
+  (let ((i (it:filter #'evenp '(1 3 4))))
+    (is (not (sb-sequence:emptyp i)))
+    (is (not (sb-sequence:emptyp i)))
+    (is (equal '(4) (lst i))))
+  (let ((g (gen 3)))
+    (signals* sb-sequence:protocol-unimplemented (sb-sequence:emptyp g))
+    (is (equal '(0 1 2) (lst g))))
+  (is (not (sb-sequence:emptyp (it:take 2 (gen 3))))))
 
 (test unsupported-operations
   (signals* sb-sequence:protocol-unimplemented (elt (it:range 3) 1))
@@ -53,10 +75,16 @@
     (is (= 10 (reduce #'+ (it:range) :end 5)))
     (is (= 10 (reduce #'+ (it:take 5 (it:range)))))))
 
-(test reduce-consumes-exactly
+(test reduce-restarts-each-time
   (let ((i (it:range 10)))
     (is (= 3 (reduce #'+ i :end 3)))
-    (is (= 3 (it:next i)))))
+    (is (= 3 (reduce #'+ i :end 3)))
+    (is (= 45 (reduce #'+ i)))
+    (is (= 45 (reduce #'+ i))))
+  ;; a cursor keeps partial consumption: reduce over (iter c) continues from c
+  (let ((c (it:cursor (it:range 10))))
+    (is (= 0 (it:next c)))
+    (is (= 6 (reduce #'+ (it:iter c) :end 3)))))
 
 (test find-and-position
   (dotimes (round 3)
@@ -86,16 +114,19 @@
     (is (= 10 (count-if #'evenp (inexact 20))))
     (is (= 2 (count 3 '(3 3 4))))))
 
-(test early-exit-leaves-position
+(test early-exit-leaves-iterator-unchanged
   (dotimes (round 3)
     (let ((i (it:range 10)))
       (is (eql 3 (position 3 i)))
-      (is (eql 4 (it:next i)))
+      (is (eql 0 (it:next (it:cursor i))))
       (is (eql 6 (find 6 i)))
-      (is (eql 7 (it:next i))))
-    (let ((i (it:range 10)))
+      (is (eql 3 (position 3 i)))
       (is (eq t (some (lambda (x) (> x 2)) i)))
-      (is (eql 4 (it:next i))))))
+      (is (equal '(0 1 2 3 4 5 6 7 8 9) (lst i))))
+    ;; partial consumption is explicit, through a cursor
+    (let ((c (it:cursor (it:range 10))))
+      (is (eql 3 (position 3 (it:iter c))))
+      (is (eql 4 (it:next c))))))
 
 (test infinite-sources-are-lazy
   (dotimes (round 3)
@@ -191,10 +222,10 @@
     (is (equal '(0 2 4 6) (coerce (inexact 8) 'list)))
     (is (equal "abc" (coerce (it:map #'identity "abc") 'string)))
     (is (equalp #(0 2 4 6) (replace (make-array 4) (inexact 8))))
-    (signals* sb-sequence:protocol-unimplemented (coerce (inexact 8) 'vector))
-    (signals* sb-sequence:protocol-unimplemented (concatenate 'vector (inexact 8) '(1)))
-    (signals* sb-sequence:protocol-unimplemented
-               (concatenate 'string (it:filter #'alpha-char-p "a1b") "c"))))
+    ;; inexact re-iterable iterators are counted, so they coerce like any sequence
+    (is (equalp #(0 2 4 6) (coerce (inexact 8) 'vector)))
+    (is (equalp #(0 2 4 6 1) (concatenate 'vector (inexact 8) '(1))))
+    (is (equal "abc" (concatenate 'string (it:filter #'alpha-char-p "a1b") "c")))))
 
 (test loop-and-dosequence
   (dotimes (round 3)
@@ -206,7 +237,9 @@
     (is (equal '(1 0) (let (a) (sb-sequence:dosequence (x (it:range)) (when (> x 1) (return)) (push x a)) a)))
     (let ((i (it:range 10)) a)
       (sb-sequence:dosequence (x i) (push x a) (when (= x 2) (return)))
-      (is (eql 3 (it:next i))))
+      (is (equal '(2 1 0) a))
+      (is (equal '(0 1 2 3 4 5 6 7 8 9) (lst i)))
+      (is (equal '(0 1 2 3 4 5 6 7 8 9) (loop for x being the elements of i collect x))))
     (is (equal '(0 1) (loop for x being the elements of '(0 1) collect x)))
     (is (equal '(5 6 7) (let (a) (sb-sequence:dosequence (x (it:range 10) (nreverse a))
                                    (when (>= x 5) (push x a))
@@ -238,20 +271,23 @@
     (signals* error (subseq (it:range 5) 3 1))))
 
 (test inexact-keyword-limits
-  ;; SBCL checks :start/:end against LENGTH before dispatching these.
+  ;; SBCL checks :start/:end against LENGTH before dispatching these; a
+  ;; re-iterable iterator without an exact hint is counted, so they all work.
   (dotimes (round 2)
-    (signals* sb-sequence:protocol-unimplemented (count 4 (inexact 10) :start 1))
-    (signals* sb-sequence:protocol-unimplemented (remove 4 (inexact 10) :end 4))
-    (signals* sb-sequence:protocol-unimplemented (substitute 1 4 (inexact 10) :start 1))
-    (signals* sb-sequence:protocol-unimplemented (mismatch (inexact 10) '(0 2) :end1 2))
-    (signals* sb-sequence:protocol-unimplemented (search (list 2) (inexact 10) :start2 1))
-    ;; the workaround is seq:skip / seq:take
-    (is (= 1 (count-if #'evenp (it:take 3 (it:skip 1 (it:range 10))))))
-    ;; these do not need the length
+    (is (= 1 (count 4 (inexact 10) :start 1)))
+    (is (equal '(0 2 6 8) (lst (remove 4 (inexact 10) :end 4))))
+    (is (equal '(0 2 1 6 8) (lst (substitute 1 4 (inexact 10) :start 1 :end 3))))
+    (is (eql 2 (mismatch (inexact 10) '(0 2 9) :end1 2)))
+    (is (eql 2 (search (list 4) (inexact 10) :start2 1)))
+    (is (= 12 (reduce #'+ (inexact 10) :end 4)))
     (is (eql 2 (position 4 (inexact 10) :start 1)))
     (is (eql 4 (find 4 (inexact 10) :end 4)))
     (is (eql 4 (find 4 (inexact 10) :from-end t)))
-    (is (= 12 (reduce #'+ (inexact 10) :end 4)))))
+    (is (equal '(2 4) (lst (subseq (inexact 10) 1 3))))
+    (signals* error (count 4 (inexact 10) :start 9)))
+  ;; a single-pass iterator without a hint cannot be bounded by index
+  (signals* sb-sequence:protocol-unimplemented (count 4 (gen 10) :start 1))
+  (is (= 1 (count-if #'evenp (it:take 3 (it:skip 1 (it:range 10)))))))
 
 (test dispatch-robustness
   ;; Every method, repeatedly, interleaved with lists and vectors.
@@ -296,3 +332,125 @@
   (let ((n 100000))
     (is (= (it:sum (it:map #'1+ (it:filter #'evenp (it:range n))))
            (reduce #'+ (it:map #'1+ (it:filter #'evenp (it:range n))))))))
+
+;;; Re-iteration: the same iterator through several cl: functions
+
+(test same-iterator-used-repeatedly
+  (dotimes (round 2)
+    (let ((i (it:range 10)))
+      (is (eql 4 (find 4 i)))
+      (is (= 5 (count-if #'evenp i)))
+      (is (= 10 (length i)))
+      (is (= 10 (length i)))
+      (is (equal '(0 1 2 3 4 5 6 7 8 9) (coerce i 'list)))
+      (is (equal '(0 1 2 3 4 5 6 7 8 9) (coerce i 'list)))
+      (is (= 45 (reduce #'+ i)))
+      (is (= 45 (reduce #'+ i))))
+    (let ((i (inexact 10)))
+      (is (eql 4 (find 4 i)))
+      (is (= 5 (count-if #'evenp i)))
+      (is (= 5 (length i)))
+      (is (= 5 (length i)))
+      (is (equal '(0 2 4 6 8) (coerce i 'list)))
+      (is (equal '(0 2 4 6 8) (coerce i 'list)))
+      (is (= 20 (reduce #'+ i)))
+      (is (= 20 (reduce #'+ i)))
+      (is (eql 2 (position 4 i)))
+      (is (eql 2 (position 4 i))))
+    (let ((r (remove-if #'evenp (it:range 8))))
+      (is (equal '(1 3 5 7) (lst r)))
+      (is (equal '(1 3 5 7) (lst r)))
+      (is (= 4 (count-if #'oddp r)))
+      (is (= 16 (reduce #'+ r))))
+    (let ((s (subseq (it:range 10) 2 5)))
+      (is (equal '(2 3 4) (lst s)))
+      (is (equal '(2 3 4) (lst s)))
+      (is (= 3 (length s))))
+    (let ((m (cl:map 'it:iterator #'1+ (it:range 3))))
+      (is (equal '(1 2 3) (lst m)))
+      (is (equal '(1 2 3) (lst m))))
+    (let ((s (sort (it:range 4) #'>)))
+      (is (equal '(3 2 1 0) (lst s)))
+      (is (equal '(3 2 1 0) (lst s))))
+    (let ((i (it:range 6)))
+      (is (equal '(0 1 2 3 4 5) (loop for x being the elements of i collect x)))
+      (is (equal '(0 1 2 3 4 5) (loop for x being the elements of i collect x)))
+      (is (equal '(5 4 3 2 1 0) (let (a) (sb-sequence:dosequence (x i) (push x a)) a)))
+      (is (equal '(5 4 3 2 1 0) (let (a) (sb-sequence:dosequence (x i) (push x a)) a))))
+    (let ((i (it:range 5)))
+      (is (eq t (some #'evenp i)))
+      (is (eq t (every #'integerp i)))
+      (is (eq t (some #'evenp i)))
+      (is (equal '(0 1 2 3 4) (cl:map 'list #'identity i)))
+      (is (equal '(0 1 2 3 4) (cl:map 'list #'identity i))))))
+
+(test single-pass-through-cl-functions
+  (is (eql 3 (find 3 (gen 10))))
+  (let ((g (gen 10)))
+    (is (eql 3 (find 3 g)))
+    (signals* it:single-pass-error (count-if #'evenp g)))
+  (let ((g (gen 5)))
+    (is (= 10 (reduce #'+ g)))
+    (signals* it:single-pass-error (reduce #'+ g)))
+  (let ((g (gen 5)))
+    (is (equal '(0 1 2 3 4) (coerce g 'list)))
+    (signals* it:single-pass-error (coerce g 'list)))
+  (let ((g (gen 5)))
+    (is (eql 2 (position 2 g)))
+    (signals* it:single-pass-error (position 2 g)))
+  (let ((g (gen 5)))
+    (is (eq t (some #'evenp g)))
+    (signals* it:single-pass-error (some #'evenp g)))
+  (let ((r (remove-if #'evenp (gen 6))))
+    (is (equal '(1 3 5) (lst r)))
+    (signals* it:single-pass-error (lst r)))
+  (let ((s (subseq (gen 6) 1 3)))
+    (is (equal '(1 2) (lst s)))
+    (signals* it:single-pass-error (lst s)))
+  (let ((g (gen 4)))
+    (is (equal '(3 2 1 0) (let (a) (sb-sequence:dosequence (x g) (push x a)) a)))
+    (signals* it:single-pass-error (sb-sequence:dosequence (x g) (sink x))))
+  ;; failed length / emptyp checks must not consume
+  (let ((g (gen 4)))
+    (signals* sb-sequence:protocol-unimplemented (length g))
+    (signals* sb-sequence:protocol-unimplemented (sb-sequence:emptyp g))
+    (is (equal '(0 1 2 3) (lst g))))
+  ;; an exact hint makes length work on a single-pass iterator, without consuming
+  (let ((g (it:iter (let ((i 0))
+                      (lambda () (if (< i 3) (values (incf i) t) (values nil nil)))))))
+    (is (equal '(1 2 3) (lst g))))
+  (let ((c (it:cursor (gen 5))))
+    (it:next c)
+    (is (equal '(1 2 3 4) (coerce (it:iter c) 'list)))))
+
+(test cl-functions-are-lazy
+  (let ((n 0))
+    (is (eql 6 (find 6 (it:map (lambda (x) (incf n) x) (it:range)))))
+    (is (= 7 n)))
+  (let ((n 0))
+    (is (eql 3 (position 3 (it:map (lambda (x) (incf n) x) (it:range)))))
+    (is (= 4 n)))
+  (is (= 5 (counting (n)
+             (find-if (lambda (x) (> x 3)) (it:map (lambda (x) (funcall n) x) (it:range))))))
+  (is (= 3 (counting (n)
+             (some (lambda (x) (>= x 2)) (it:map (lambda (x) (funcall n) x) (it:range))))))
+  (is (= 4 (counting (n)
+             (reduce #'+ (it:map (lambda (x) (funcall n) x) (it:range)) :end 4))))
+  (is (= 3 (counting (n)
+             (lst (it:take 3 (remove-if #'minusp
+                                        (it:map (lambda (x) (funcall n) x) (it:range))))))))
+  ;; building lazy results computes nothing
+  (is (= 0 (counting (n)
+             (remove-if #'evenp (it:map (lambda (x) (funcall n) x) (it:range)))
+             (subseq (it:map (lambda (x) (funcall n) x) (it:range)) 3)))))
+
+(test absolute-indices-with-start
+  (dotimes (round 2)
+    (is (eql 5 (position 5 (it:range 10) :start 2)))
+    (is (eql 5 (position 5 (it:range) :start 2)))
+    (is (eql 7 (position-if #'oddp (it:range 10) :start 6)))
+    (is (eql 9 (position-if #'oddp (it:range 10) :start 6 :from-end t)))
+    (is (eql 3 (position 5 (inexact 12) :start 2 :key #'1+ :test #'<)))
+    (is (eql 3 (mismatch (it:range 3 9) '(3 4 5 0) :start1 0)))
+    (is (eql 4 (mismatch (it:range 10) '(2 3 9) :start1 2)))))
+

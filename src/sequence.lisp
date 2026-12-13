@@ -4,9 +4,11 @@
 ;;;;
 ;;;; Iterators are re-iterable values, so every operation here runs its own
 ;;;; traversal(s) and leaves the iterator unchanged; a single-pass iterator
-;;;; (see SINGLE-PASS-ERROR) supports one such operation.  Functions that return
-;;;; a sequence return a lazy ITERATOR over the source.  Keywords that need the
-;;;; whole sequence (:from-end, searches) collect the elements into a vector first.
+;;;; (see SINGLE-PASS-ERROR) supports one such operation.  LENGTH uses an exact
+;;;; size hint, else counts a traversal (an error for single-pass, which would be
+;;;; consumed).  Functions that return a sequence return a lazy ITERATOR over the
+;;;; source, which is itself re-iterable.  Keywords that need the whole sequence
+;;;; (:from-end, searches) collect the elements into a vector first.
 (in-package #:seq)
 (declaim (optimize (speed 1) (safety 1) (debug 1))
          (sb-ext:muffle-conditions sb-ext:compiler-note))
