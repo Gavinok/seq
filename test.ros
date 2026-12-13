@@ -18,6 +18,11 @@ exec ros -Q -- $0 "$@"
          (conc-p (member "--conc" argv :test #'string=))
          (suites (loop for (a b) on argv when (string= a "--suite") collect b))
          (warned nil))
+    ;; This checkout first, so a git worktree is not shadowed by another copy of seq
+    ;; registered elsewhere (e.g. a roswell local-projects symlink).
+    (asdf:initialize-source-registry
+     `(:source-registry (:directory ,here) (:directory ,(merge-pathnames "../conc/" here))
+                        :inherit-configuration))
     (asdf:load-asd (merge-pathnames "seq.asd" here))
     (when conc-p
       ;; Load conc first so only seq's own compiler warnings fail the run.

@@ -352,38 +352,44 @@
     (signals error (it:fold 3 0 (it:range 3)))))
 
 (test early-exit-and-shared-state
-  ;; an iterator in a variable is left positioned just after the last element used
-  (let ((src (it:range 10)))
+  ;; a cursor in a variable is left positioned just after the last element used
+  (let ((src (it:cursor (it:range 10))))
     (is (equal '(4 t) (multiple-value-list (it:find (lambda (x) (> x 3)) (it:map #'identity src)))))
     (is (equal '(5 t) (multiple-value-list (it:next src)))))
-  (let ((src (it:range 10)))
+  (let ((src (it:cursor (it:range 10))))
     (is (eq t (it:any (lambda (x) (> x 3)) (it:filter #'identity src))))
     (is (eql 5 (it:next src)))
     (is (eql 2 (it:position (lambda (x) (> x 7)) (it:map #'identity src))))
     (is (eql 9 (it:next src))))
-  (let ((src (it:range 10)))
+  (let ((src (it:cursor (it:range 10))))
     (is (null (it:all #'evenp (it:filter #'identity src))))
     (is (eql 2 (it:next src)))
     (is (eql 4 (it:nth 1 (it:map #'identity src))))
     (is (eql 5 (it:next src))))
-  (let ((src (it:range 10)))
+  (let ((src (it:cursor (it:range 10))))
     (is (equal '(0 1 2) (it:collect (it:take 3 (it:map #'identity src)))))
     (is (eql 3 (it:next src)))
     (is (equal '(4) (it:collect (it:take-while (lambda (x) (< x 5)) (it:map #'identity src)))))
     ;; take-while consumed the failing element, as the unfused adapter does
     (is (eql 6 (it:next src))))
-  ;; exhaustion stays exhausted
-  (let ((src (it:range 3)))
+  ;; a cursor runs out once; an iterator in a variable is re-iterable
+  (let ((src (it:cursor (it:range 3))))
     (is (= 6 (it:sum (it:map #'1+ (it:map #'identity src)))))
     (is (equal '(nil nil) (multiple-value-list (it:next src))))
     (is (= 0 (it:sum (it:map #'identity src)))))
+  (let ((src (it:range 3)))
+    (is (= 6 (it:sum (it:map #'1+ (it:map #'identity src)))))
+    (is (= 6 (it:sum (it:map #'1+ (it:map #'identity src)))))
+    (is (equal '(0 1 2) (it:collect (it:map #'identity src))))
+    (is (eql 1 (it:find #'oddp (it:map #'identity src))))
+    (is (eql 1 (it:find #'oddp (it:map #'identity src)))))
   ;; a list is never consumed
   (let ((xs (list 1 2 3)))
     (is (= 6 (it:sum (it:map #'identity xs))))
     (is (= 6 (it:sum (it:map #'identity xs)))))
-  ;; a stateful source shared by several chains: same state transitions fused and unfused
+  ;; a stateful cursor shared by several chains: same state transitions fused and unfused
   (flet ((run-both (fused)
-           (let ((src (it:range 20)) (out '()))
+           (let ((src (it:cursor (it:range 20))) (out '()))
              (flet ((go1 () (if fused
                                 (it:find #'evenp (it:map #'1+ src))
                                 (unfused (it:find #'evenp (it:map #'1+ src)))))
@@ -394,6 +400,44 @@
                (push (multiple-value-list (it:next src)) out)
                (nreverse out)))))
     (is (equal (run-both nil) (run-both t)))))
+
+(defun make-single-pass (n)
+  (it:from-fn (let ((i 0)) (lambda () (if (< i n) (values (prog1 i (incf i)) t) (values nil nil))))))
+
+(test variable-sources-equivalence
+  ;; the runtime fallback (expand-unknown) for a variable holding an iterator, a
+  ;; cursor or a single-pass source, fused and unfused
+  (let ((it (it:range 6)) (xs (list 1 2 3)) (s "abc"))
+    (same (it:collect (it:map #'1+ it)))
+    (same (it:sum (it:filter #'evenp it)))
+    (same (it:find #'oddp (it:map #'1+ it)))
+    (same (it:collect (it:take 2 it)))
+    (same (it:count (it:map #'identity xs)))
+    (same (it:collect (it:map #'char-upcase s)))
+    (same (it:sum (it:map #'+ it it))))
+  (flet ((run-cursor (fused)
+           (let ((c (it:cursor (it:range 10))) (out '()))
+             (flet ((step1 () (if fused
+                                  (it:collect (it:take 3 (it:map #'1+ c)))
+                                  (unfused (it:collect (it:take 3 (it:map #'1+ c)))))))
+               (push (step1) out) (push (step1) out)
+               (push (multiple-value-list (it:next c)) out)
+               (push (if fused (it:sum c) (unfused (it:sum c))) out)
+               (nreverse out)))))
+    (is (equal (run-cursor t) (run-cursor nil)))
+    (is (equal '((1 2 3) (4 5 6) (6 t) 24) (run-cursor t))))
+  ;; single-pass: the first traversal works and a second one signals, both ways
+  (dolist (fused '(t nil))
+    (let ((s (make-single-pass 4)))
+      (is (equal '(1 2 3 4) (if fused (it:collect (it:map #'1+ s)) (unfused (it:collect (it:map #'1+ s)))))))
+    (let ((s (make-single-pass 4)))
+      (if fused (it:sum s) (unfused (it:sum s)))
+      (signals it:single-pass-error (if fused (it:sum s) (unfused (it:sum s))))
+      (signals it:single-pass-error (if fused (it:collect (it:map #'1+ s)) (unfused (it:collect (it:map #'1+ s))))))
+    (let ((s (make-single-pass 4)))
+      (is (equal '(3 t) (multiple-value-list (if fused (it:find (lambda (x) (> x 2)) s)
+                                                 (unfused (it:find (lambda (x) (> x 2)) s))))))
+      (signals it:single-pass-error (if fused (it:find #'identity s) (unfused (it:find #'identity s)))))))
 
 (test evaluation-order-and-once
   (same-log (it:sum (it:map (tr :f #'1+) (it:filter (tr :p #'evenp) (it:take (tr :n 3) (tr :src '(1 2 3 4)))))))
@@ -498,8 +542,8 @@
   (let ((n 0))
     (it:do-iter (x (progn (incf n) '(1 2 3))) (progn x))
     (is (= 1 n)))
-  ;; iterator variables keep their position after an early exit
-  (let ((src (it:range 10)))
+  ;; cursor variables keep their position after an early exit
+  (let ((src (it:cursor (it:range 10))))
     (it:do-iter (x (it:map #'identity src)) (when (= x 3) (return)))
     (is (eql 4 (it:next src))))
   ;; do-iter over a threaded chain
