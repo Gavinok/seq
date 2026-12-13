@@ -80,28 +80,141 @@
   (is (null (it:all #'evenp '(2 3 4))))
   (is (null (it:all (lambda (x) (< x 5)) (it:range)))))
 
-(test early-exit-leaves-position
-  (let ((it (it:range 10)))
-    (is (equal '(3 t) (multiple-value-list (it:find (lambda (x) (= x 3)) it))))
-    (is (equal '(4 t) (multiple-value-list (it:next it))))
-    (is (eql 1 (it:position #'evenp it)))   ; 5 odd, 6 even at index 1
-    (is (equal '(7 t) (multiple-value-list (it:next it))))
-    (is (eq t (it:any (lambda (x) (= x 8)) it)))
-    (is (null (it:all (lambda (x) (< x 9)) it)))
-    (is (exhausted-p it)))
-  (let ((it (it:range 10)))
-    (is (equal '(0 t) (multiple-value-list (it:nth 0 it))))
-    (is (equal '(3 t) (multiple-value-list (it:nth 2 it))))
-    (is (= 9 (it:sum (it:take 2 it))))))
+(test consumers-early-exit-leaves-cursor
+  (let ((c (it:cursor (it:range 10))))
+    (is (equal '(3 t) (mv-list (it:find (lambda (x) (= x 3)) c))))
+    (is (equal '(4 t) (mv-list (it:next c))))
+    (is (eql 1 (it:position #'evenp c)))   ; 5 odd, 6 even at index 1
+    (is (equal '(7 t) (mv-list (it:next c))))
+    (is (eq t (it:any (lambda (x) (= x 8)) c)))
+    (is (equal '(9 t) (mv-list (it:peek c))))
+    (is (null (it:all (lambda (x) (< x 9)) c)))
+    (is (exhausted-p c)))
+  (let ((c (it:cursor (it:range 10))))
+    (is (equal '(0 t) (mv-list (it:nth 0 c))))
+    (is (equal '(3 t) (mv-list (it:nth 2 c))))
+    (is (equal '(4 t) (mv-list (it:peek c))))
+    (is (= 9 (it:sum (it:take 2 c))))
+    (is (equal '(6 t) (mv-list (it:next c)))))
+  ;; consumers that run to the end exhaust the cursor
+  (let ((c (it:cursor (it:range 5))))
+    (it:next c)
+    (is (= 10 (it:sum c)))
+    (is (exhausted-p c)))
+  (let ((c (it:cursor (it:range 5))))
+    (it:next c)
+    (is (equal '(1 2 3 4) (it:collect c)))
+    (is (null (it:collect c)))))
 
 (test interleaving-next-and-consumers
-  (let ((it (it:map #'1+ (it:range 10))))
-    (is (equal '(1 t) (multiple-value-list (it:next it))))
-    (is (= 2 (it:fold (lambda (a x) (declare (ignore a)) x) 0 (it:take 1 it))))
-    (is (equal '(3 t) (multiple-value-list (it:next it))))
-    (is (= (+ 4 5 6 7 8 9 10) (it:sum it)))
-    (is (= 0 (it:sum it)))
-    (is (exhausted-p it))))
+  (let ((c (it:cursor (it:map #'1+ (it:range 10)))))
+    (is (equal '(1 t) (mv-list (it:next c))))
+    (is (= 2 (it:fold (lambda (a x) (declare (ignore a)) x) 0 (it:take 1 c))))
+    (is (equal '(3 t) (mv-list (it:next c))))
+    (is (= (+ 4 5 6 7 8 9 10) (it:sum c)))
+    (is (= 0 (it:sum c)))
+    (is (exhausted-p c))))
+
+(defun single-pass-source (n)
+  (it:from-fn (let ((i 0)) (lambda () (if (< i n) (values (prog1 i (incf i)) t) (values nil nil))))))
+
+(test consumers-are-re-iterable
+  ;; every consumer on a re-iterable iterator gives the same answer twice
+  (let ((it (it:map #'1+ (it:range 6)))
+        (calls (list (lambda (x) (it:fold #'+ 0 x))
+                     (lambda (x) (it:reduce #'+ x))
+                     (lambda (x) (it:reduce #'+ x :initial-value 10))
+                     (lambda (x) (it:for-each #'identity x))
+                     #'it:collect
+                     (lambda (x) (it:collect x 'vector))
+                     #'it:sum #'it:product #'it:count
+                     (lambda (x) (mv-list (it:find #'evenp x)))
+                     (lambda (x) (it:position #'evenp x))
+                     (lambda (x) (it:any (lambda (e) (> e 5)) x))
+                     (lambda (x) (it:all #'plusp x))
+                     (lambda (x) (mv-list (it:min x)))
+                     (lambda (x) (mv-list (it:max x)))
+                     (lambda (x) (mv-list (it:min-by #'- x)))
+                     (lambda (x) (mv-list (it:max-by #'- x)))
+                     (lambda (x) (mv-list (it:last x)))
+                     (lambda (x) (mv-list (it:nth 3 x)))
+                     (lambda (x) (mv-list (it:partition #'evenp x))))))
+    (dolist (f calls)
+      (is (equalp (funcall f it) (funcall f it)))))
+  (let ((it (it:range 5)))
+    (is (equal '(2 t) (mv-list (it:find (lambda (x) (> x 1)) it))))
+    (is (= 5 (it:count it)))
+    (is (equal '(2 t) (mv-list (it:find (lambda (x) (> x 1)) it))))))
+
+(test consumers-on-single-pass
+  ;; the first call works, the second signals; checked for every consumer
+  (dolist (f (list (lambda (x) (it:fold #'+ 0 x))
+                   (lambda (x) (it:reduce #'+ x))
+                   (lambda (x) (it:for-each #'identity x))
+                   #'it:collect
+                   (lambda (x) (it:collect x 'vector))
+                   #'it:sum #'it:product #'it:count
+                   (lambda (x) (it:find #'evenp x))
+                   (lambda (x) (it:position #'evenp x))
+                   (lambda (x) (it:any #'evenp x))
+                   (lambda (x) (it:all #'evenp x))
+                   #'it:min #'it:max
+                   (lambda (x) (it:min-by #'- x))
+                   (lambda (x) (it:max-by #'- x))
+                   #'it:last
+                   (lambda (x) (it:nth 1 x))
+                   (lambda (x) (it:partition #'evenp x))))
+    (let ((s (single-pass-source 5)))
+      (funcall f s)
+      (signals it:single-pass-error (funcall f s))))
+  ;; also through an adapter
+  (let ((s (it:map #'1+ (single-pass-source 3))))
+    (is (equal '(1 2 3) (it:collect s)))
+    (signals it:single-pass-error (it:collect s))
+    (signals it:single-pass-error (it:sum s))))
+
+(test reduce-without-initial-value
+  (let ((calls 0))
+    (flet ((f (&optional a b) (incf calls) (+ (or a 0) (or b 0))))
+      (is (equal '(7 0) (list (it:reduce #'f '(7)) calls)))
+      (is (= 6 (it:reduce #'f (it:range 4))))
+      (is (= 3 calls))))
+  ;; empty: F is called with no arguments, with and without fusion
+  (is (eql 0 (it:reduce #'+ (it:range 0))))
+  (is (eql 1 (it:reduce #'* (it:empty))))
+  (is (equal '(nil) (list (it:reduce #'list (it:empty)))))
+  (is (eq :none (it:reduce (lambda (&rest args) (if args :some :none)) (it:empty))))
+  ;; a nil element is still the first element
+  (is (eq 'x (it:reduce (lambda (a b) (declare (ignore a)) b) (list nil 'x))))
+  (is (null (it:reduce (lambda (&rest args) (declare (ignore args)) :called) (list nil))))
+  ;; a one-element iterator never calls F
+  (is (eql 5 (it:reduce (lambda (&optional a b) (declare (ignore a b)) (error "no")) (it:once 5))))
+  ;; with an initial value an empty iterator returns it, F untouched
+  (is (eql 9 (it:reduce (lambda (&optional a b) (declare (ignore a b)) (error "no")) (it:empty) :initial-value 9)))
+  ;; continuing from a cursor
+  (let ((c (it:cursor (it:range 5))))
+    (it:next c)
+    (is (= 10 (it:reduce #'+ c)))
+    (is (eql 0 (it:reduce #'+ c)))))
+
+(test consumers-are-lazy
+  (flet ((pulled (consumer)
+           (counting (n)
+             (funcall consumer (it:map (lambda (x) (funcall n) x) (it:range))))))
+    (is (= 4 (pulled (lambda (s) (it:find (lambda (x) (= x 3)) s)))))
+    (is (= 4 (pulled (lambda (s) (it:position (lambda (x) (= x 3)) s)))))
+    (is (= 4 (pulled (lambda (s) (it:any (lambda (x) (= x 3)) s)))))
+    (is (= 4 (pulled (lambda (s) (it:all (lambda (x) (< x 3)) s)))))
+    (is (= 4 (pulled (lambda (s) (it:nth 3 s)))))
+    (is (= 3 (pulled (lambda (s) (it:sum (it:take 3 s))))))
+    (is (= 3 (pulled (lambda (s) (it:reduce #'+ (it:take 3 s)))))))
+  ;; the same, from a variable so the runtime fallback runs
+  (let ((src (it:range)))
+    (is (= 4 (counting (n) (it:find (lambda (x) (funcall n) (= x 3)) src))))
+    (is (= 4 (counting (n) (it:find (lambda (x) (funcall n) (= x 3)) src)))))
+  ;; nothing is computed until a consumer asks
+  (is (= 0 (counting (n) (it:map (lambda (x) (funcall n) x) (it:range 10)))))
+  (is (= 0 (counting (n) (it:cursor (it:map (lambda (x) (funcall n) x) (it:range 10)))))))
 
 (test min-max
   (is (equal '(1 t) (mv-list (it:min '(3 1 2)))))
