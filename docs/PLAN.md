@@ -218,7 +218,13 @@ make the smallest fix and explain it in your report.
 Until B1 is merged, tests in other streams that use an unported adapter fail with an undefined
 function; that is expected. Don't port adapters outside B1.
 
-## Phase 5: CL-compatible names (supersedes the shadowed signatures above)
+## Phase 5: CL-compatible names (done; supersedes the shadowed signatures above)
+
+Implemented, including `cl:elt` on re-iterable iterators (an O(n) walk from the start; an
+index past the end signals `sb-kernel:index-too-large-error`, a single-pass iterator
+`sequence:protocol-unimplemented`) and `sb-sequence:iterator-copy` (reopens a traversal and
+skips; not for single-pass). Only `(setf elt)`, `fill`, `replace` and `adjust-sequence` remain
+unsupported (read-only).
 
 Every `cl:` name that `seq` shadows must be a **superset of the CL function**: on
 lists, vectors and strings, a call that is valid for `cl:` must give the same result
