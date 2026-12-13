@@ -175,11 +175,7 @@ are always scanned forwards (see %REVERSE-SCAN-P)."
         (t (lambda (x) (eql item x)))))
 
 (defun %pred-matcher (pred negate)
-  (let ((pred (ensure-fn pred)))
-    (declare (function pred))
-    (if negate
-        (lambda (x) (not (funcall pred x)))
-        pred)))
+  (if negate (negate pred) (ensure-fn pred)))
 
 (defun %find-core (match key seq start end from-end)
   (declare (function match))
