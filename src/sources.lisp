@@ -1,7 +1,7 @@
 ;;;; Sources: range, repeat, iterate, unfold, from-fn, once, empty, lines, chars,
 ;;;; and the ITER methods for built-in collections.  See docs/PLAN.md.
 (in-package #:seq)
-(declaim (optimize (speed 3) (safety 1) (debug 0))
+(declaim (optimize (speed 3) (safety 1) (debug 1))
          (sb-ext:muffle-conditions sb-ext:compiler-note))
 
 (defun range (&optional (start nil start-p) (end nil end-p) (step 1))

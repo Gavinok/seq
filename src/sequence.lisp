@@ -7,7 +7,7 @@
 ;;;; Keywords that need the whole sequence (:from-end with :count, searches with
 ;;;; :from-end) collect the remaining elements into a vector first.
 (in-package #:seq)
-(declaim (optimize (speed 1) (safety 1) (debug 0))
+(declaim (optimize (speed 1) (safety 1) (debug 1))
          (sb-ext:muffle-conditions sb-ext:compiler-note))
 
 (define-condition unknown-length-error (sequence:protocol-unimplemented)

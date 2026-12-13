@@ -3,7 +3,7 @@
 ;;;; element with NEXT; either way the iterator is left positioned just after the
 ;;;; last element consumed.  See docs/PLAN.md.
 (in-package #:seq)
-(declaim (optimize (speed 3) (safety 1) (debug 0))
+(declaim (optimize (speed 3) (safety 1) (debug 1))
          (sb-ext:muffle-conditions sb-ext:compiler-note))
 
 (defun fold (f init it)

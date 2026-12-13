@@ -2,7 +2,7 @@
 ;;;; Every adapter takes its iterable last and calls ITER on it.  Adapters with a
 ;;;; cheap push path provide FOLD (which always advances state before calling K).
 (in-package #:seq)
-(declaim (optimize (speed 3) (safety 1) (debug 0))
+(declaim (optimize (speed 3) (safety 1) (debug 1))
          (sb-ext:muffle-conditions sb-ext:compiler-note))
 
 (defmacro with-source ((src nx fd) iterable &body body)
