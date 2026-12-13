@@ -27,7 +27,9 @@ exec ros dynamic-space-size=4096 -Q -- $0 "$@"
             ((string= mode "conc")
              (load (merge-pathnames "load-conc.lisp" bench)) (run :run-conc))
             ((string= mode "lib")
-             (asdf:load-asd (merge-pathnames "seq.asd" here))
+             (progn (asdf:initialize-source-registry
+                     `(:source-registry (:directory ,here) :inherit-configuration))
+                    (asdf:load-asd (merge-pathnames "seq.asd" here)))
              (load (merge-pathnames "load-lib.lisp" bench))
              (uiop:symbol-call :seq-lib-bench :run-all :n (or n 10000000)))
             (t (format *error-output* "usage: bench.ros [poc|poc-small|conc|lib] [N]~%")
