@@ -2,15 +2,6 @@
 (def-suite adapters-tests :in seq)
 (in-suite adapters-tests)
 
-(defun sp (list)
-  "A fresh single-pass iterator over LIST."
-  (let ((l list))
-    (it:from-fn (lambda () (if l (values (pop l) t) (values nil nil))))))
-
-(defun sp-nat ()
-  "A fresh infinite single-pass iterator 0, 1, 2, ..."
-  (let ((i -1)) (it:from-fn (lambda () (values (incf i) t)))))
-
 (test map-tests
   (check-iterable (lambda () (it:fmap #'1+ (it:range 5))) '(1 2 3 4 5))
   (check-iterable (lambda () (it:fmap #'+ '(1 2 3 4) (it:range 10) #(10 20 30 40 50))) '(11 23 35 47))

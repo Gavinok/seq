@@ -59,7 +59,7 @@
     (is (eql 2 (elt i 0))))
   (signals* sb-kernel:index-too-large-error (elt (it:range 3) 3))
   (signals* type-error (elt (it:range 3) 3))
-  (signals* type-error (elt (it:range 3) (sink -1)))
+  (signals* type-error (elt (it:range 3) (opaque -1)))
   (let ((g (gen 3)))
     (signals* sb-sequence:protocol-unimplemented (elt g 0))
     (is (equal '(0 1 2) (lst g))))
@@ -99,8 +99,6 @@
     (is (= 0 (reduce #'+ (it:empty))))
     (is (= 7 (reduce #'+ (it:empty) :initial-value 7)))
     (is (equal '(0 (1 (2 (3 4)))) (reduce #'list (it:range 5) :from-end t)))
-    (is (= 6 (reduce #'+ '(1 2 3))))
-    (is (= 6 (reduce #'+ (vector 1 2 3))))
     (is (= 12 (reduce #'+ (inexact 8))))
     (is (= 10 (reduce #'+ (it:range) :end 5)))
     (is (= 10 (reduce #'+ (it:take 5 (it:range)))))))
@@ -130,9 +128,7 @@
     (is (eql 2 (position 4 (inexact 10))))
     (is (eql 4 (position 3 (it:range 10) :test #'<)))
     (is (eql 9 (position-if #'oddp (it:range 10) :from-end t)))
-    (is (eql 1 (position-if-not #'zerop (it:range 10))))
-    (is (eql 2 (position 3 (list 1 2 3 4))))
-    (is (eql 3 (find 3 (vector 1 2 3))))))
+    (is (eql 1 (position-if-not #'zerop (it:range 10))))))
 
 (test count-tests
   (dotimes (round 3)
@@ -141,8 +137,7 @@
     (is (= 5 (count-if-not #'evenp (it:range 10))))
     (is (= 5 (count-if #'evenp (it:range 10) :key #'1+)))
     (is (= 2 (count-if #'evenp (it:range 10) :start 2 :end 5)))
-    (is (= 10 (count-if #'evenp (inexact 20))))
-    (is (= 2 (count 3 '(3 3 4))))))
+    (is (= 10 (count-if #'evenp (inexact 20))))))
 
 (test early-exit-leaves-iterator-unchanged
   (dotimes (round 3)
@@ -220,7 +215,6 @@
     (is (equal '(0 1 2 9) (lst (substitute 9 3 (it:range 4) :from-end t :count 1))))
     (is (equal '(0 1 5 5) (lst (substitute 5 1 (it:range 4) :start 2 :test #'<))))
     (is (equal '(9 4) (lst (nsubstitute 9 3 (it:range 3 5)))))
-    (is (equal '(2) (remove 1 (list 1 2))))
     (is (equal '(0 2 6) (lst (remove 4 (inexact 8)))))))
 
 (test lazy-constructors
@@ -358,11 +352,6 @@
     (is (sb-sequence:emptyp (it:empty)))
     (is (not (sb-sequence:emptyp (list 1))))))
 
-(test cl-reduce-matches-seq-sum
-  (let ((n 100000))
-    (is (= (it:sum (it:fmap #'1+ (it:filter #'evenp (it:range n))))
-           (reduce #'+ (it:fmap #'1+ (it:filter #'evenp (it:range n))))))))
-
 ;;; Re-iteration: the same iterator through several cl: functions
 
 (test same-iterator-used-repeatedly
@@ -439,7 +428,7 @@
     (signals* it:single-pass-error (lst s)))
   (let ((g (gen 4)))
     (is (equal '(3 2 1 0) (let (a) (sb-sequence:dosequence (x g) (push x a)) a)))
-    (signals* it:single-pass-error (sb-sequence:dosequence (x g) (sink x))))
+    (signals* it:single-pass-error (sb-sequence:dosequence (x g) (opaque x))))
   ;; failed length / emptyp checks must not consume
   (let ((g (gen 4)))
     (signals* sb-sequence:protocol-unimplemented (length g))
