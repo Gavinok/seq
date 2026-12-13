@@ -102,7 +102,8 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
       pred))
 
 (defun item-test (test test-not)
-  (cond (test-not (let ((tn (ensure-fn test-not)))
+  (cond ((and test test-not) (%both-tests-error))
+        (test-not (let ((tn (ensure-fn test-not)))
                     (lambda (a b) (not (funcall tn a b)))))
         (test (ensure-fn test))
         (t #'eql)))

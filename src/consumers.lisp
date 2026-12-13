@@ -162,10 +162,13 @@ are always scanned forwards (see %REVERSE-SCAN-P)."
              (%bounds-error seq start end))))))
     nil))
 
+(defun %both-tests-error ()
+  (error "can't specify both :TEST and :TEST-NOT"))
+
 (defun %item-matcher (item test test-not)
   "A function of one (keyed) element: CL's (TEST ITEM element), as for CL:FIND."
   (cond ((and test test-not)
-         (error "Both :TEST and :TEST-NOT were supplied."))
+         (%both-tests-error))
         (test (let ((test (ensure-fn test)))
                 (declare (function test))
                 (lambda (x) (funcall test item x))))

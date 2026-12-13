@@ -214,11 +214,32 @@ a list of (keyword value...) where :absent leaves the keyword out."
       (is (equal (nth n data) (it:nth n (it:iter data)))))
     (is (equal (nth 1 data) (it:nth 1 (coerce data 'simple-vector))))))
 
+(test both-tests-match-sbcl
+  ;; CLHS 17.2.1 leaves both :TEST and :TEST-NOT unspecified; follow SBCL's cl:
+  ;; functions: a compile-time WARNING for literal functions, an error at run time,
+  ;; and a NIL :TEST counts as not supplied.
+  (let ((keys (opaque (list :test #'eql :test-not #'eql))))
+    (dolist (f (list #'it:find #'it:position #'it:count #'find #'position #'count))
+      (dolist (xs (list '(1 2) (it:range 3)))
+        (handler-case (progn (apply f 1 xs keys) (fail "no error from ~S" f))
+          (simple-error (e)
+            (is (search "can't specify both :TEST and :TEST-NOT" (princ-to-string e))))))))
+  (is (eql 2 (it:find 1 (opaque '(1 2)) :test nil :test-not #'eql)))
+  (dolist (form '((lambda (xs) (it:find 1 xs :test #'eql :test-not #'eql))
+                  (lambda (xs) (it:count 1 xs :test 'eql :test-not 'eql))))
+    (let ((warned nil))
+      (handler-bind ((warning (lambda (w)
+                                (when (search "can't specify both" (princ-to-string w))
+                                  (setf warned t))
+                                (muffle-warning w))))
+        (compile nil form))
+      (is-true warned))))
+
 (test compat-both-tests-signal
   (dolist (kind '(:list :vector :string))
     (is (eq :error (outcome (lambda (xs) (apply #'it:find #\a xs '(:test char= :test-not char=)))
                             (make-sample kind '(#\a)))))
-    (is (eq :error (outcome (lambda (xs) (it:position #\a xs :test #'char= :test-not #'char=))
+    (is (eq :error (outcome (lambda (xs) (apply #'it:position #\a xs (opaque (list :test #'char= :test-not #'char=))))
                             (make-sample kind '(#\a)))))
     (is (eq :error (outcome (lambda (xs) (it:count #\a xs :foo 1)) (make-sample kind '(#\a)))))
     (is (equal '(:ok #\a) (outcome (lambda (xs) (it:find #\a xs :allow-other-keys t :foo 1))

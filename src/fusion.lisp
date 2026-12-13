@@ -549,6 +549,11 @@ every keyword is in ALLOWED and unique, :FROM-END is a literal boolean and
         (setf keys (cddr keys)))
       (when (and (member :test seen) (member :test-not seen)
                  (notany (lambda (k) (null (second (assoc k parsed)))) '(:test :test-not)))
+        ;; as SBCL does for cl: calls; the call itself signals at run time
+        (when (every (lambda (k) (let ((f (second (assoc k parsed))))
+                                   (and (consp f) (member (car f) '(function lambda quote)))))
+                     '(:test :test-not))
+          (warn "can't specify both :TEST and :TEST-NOT"))
         (return-from cl-keys (values nil nil nil)))
       (values (nreverse parsed) from-end t)))
 
