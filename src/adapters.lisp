@@ -1,22 +1,16 @@
 ;;;; Adapters: lazy transformations of iterators.  See docs/PLAN.md.
 ;;;;
 ;;;; Every adapter takes its iterable last, calls ITER on it once (at
-;;;; construction), and returns a new re-iterable ITERATOR.  The pattern (see the
-;;;; header of iterator.lisp for the protocol and its invariants):
+;;;; construction), and returns a new re-iterable ITERATOR.  One-source adapters
+;;;; describe what happens to each element and %ADAPTER builds both sides:
 ;;;;
-;;;;   (defun map (f it)
-;;;;     (let ((f (ensure-fn f)) (src (iter it)))   ; parameters: captured once
-;;;;       (make-iterator
-;;;;        :sources (list src)                       ; single-pass if SRC is
-;;;;        :next (lambda ()                         ; opener: one per traversal
-;;;;                (let ((nx (open-next src)))      ; open the source here
-;;;;                  (lambda () ...)))              ; per-traversal state lives here
-;;;;        :fold (lambda ()
-;;;;                (let ((fd (open-fold src)))
-;;;;                  (lambda (k) (%with-fold (x fd) (funcall k (funcall f x))))))
-;;;;        :size-hint (pass-hint src))))
+;;;;   (defun filter (pred it)
+;;;;     (let ((p (ensure-fn pred)) (src (iter it)))   ; parameters: captured once
+;;;;       (%adapter (x src :size-hint (upper-hint src))
+;;;;         (when (funcall p x) (emit x)))))
 ;;;;
-;;;; Rules:
+;;;; The others call MAKE-ITERATOR directly (see the header of iterator.lisp for
+;;;; the protocol), following these rules, which %ADAPTER also obeys:
 ;;;;  * An opener opens each source exactly once, and only one side of it (never
 ;;;;    both OPEN-NEXT and OPEN-FOLD of the same source: that would be two
 ;;;;    traversals).  Pass the sources as :SOURCES so the adapter is marked
@@ -64,6 +58,62 @@
           (when h (setf hi (if hi (cl:min hi h) h)))))
       (values lo hi))))
 
+(defmacro %adapter ((x src &key state declare while flush (size-hint `(pass-hint ,src)))
+                    &body step)
+  "Build a one-source adapter over the iterator SRC from a per-element STEP.
+Both the :NEXT (pull) and :FOLD (push) sides are generated from it.
+
+STEP runs with X bound to each element of SRC.  It may call (EMIT v) at most
+once, in tail position, to yield v; or (STOP) to end the iteration without
+running FLUSH.  An element STEP does not emit is dropped.
+STATE   LET bindings made fresh for each traversal, in scope of everything else;
+DECLARE declarations for them.
+WHILE   a form checked before pulling each element (and after each step on the
+        push side); once false the iteration ends.  It must not touch SRC.
+FLUSH   a form run once after SRC is exhausted, which may EMIT once.
+SIZE-HINT  the :SIZE-HINT function (default: SRC's own)."
+  (let* ((stops (labels ((walk (f) (or (eq f 'stop)
+                                       (and (consp f) (or (walk (car f)) (walk (cdr f)))))))
+                  (walk step)))
+         (done (and (or stops flush) (gensym "DONE")))
+         (nx (gensym "NX")) (fd (gensym "FD")) (k (gensym "K")) (ok (gensym "OK")))
+    `(make-iterator
+      :sources (list ,src)
+      :next (lambda ()
+              (%with-next (,nx ,src)
+                (let (,@state ,@(and done `((,done nil))))
+                  (declare ,@declare)
+                  (lambda ()
+                    (block pull
+                      ,@(and done `((when ,done (return-from pull (values nil nil)))))
+                      (loop
+                        ,@(and while `((unless ,while (return-from pull (values nil nil)))))
+                        (multiple-value-bind (,x ,ok) (funcall ,nx)
+                          (unless ,ok
+                            ,@(and done `((setf ,done t)))
+                            ,@(and flush
+                                   `((macrolet ((emit (v) `(return-from pull (values ,v t))))
+                                       ,flush)))
+                            (return-from pull (values nil nil)))
+                          (macrolet ((emit (v) `(return-from pull (values ,v t)))
+                                     (stop () `(progn (setf ,',done t)
+                                                      (return-from pull (values nil nil)))))
+                            ,@step))))))))
+      :fold (lambda ()
+              (let ((,fd (open-fold ,src)) ,@state)
+                (declare ,@declare)
+                (lambda (,k)
+                  (declare (function ,k))
+                  (macrolet ((emit (v) `(funcall ,',k ,v)))
+                    (block fold
+                      ,@(and while `((unless ,while (return-from fold))))
+                      (%with-fold (,x ,fd)
+                        (macrolet ((stop () `(return-from fold)))
+                          ,@step)
+                        ,@(and while `((unless ,while (return-from fold)))))
+                      ,flush)))))
+      :size-hint ,size-hint)))
+
 (defun fmap (f it &rest its)
   "Lazily apply F to each element of IT; with several iterables, to the
 lock-step elements of all of them, stopping at the shortest.  Returns an
@@ -72,17 +122,7 @@ iterator; (MAP 'SEQ:ITERATOR F IT ...) is the same thing."
     (declare (function f))
     (if (null its)
         (let ((src (iter it)))
-          (make-iterator
-           :sources (list src)
-           :next (lambda ()
-                   (%with-next (nx src)
-                     (lambda () (multiple-value-bind (x ok) (funcall nx)
-                                  (if ok (values (funcall f x) t) (values nil nil))))))
-           :fold (lambda ()
-                   (let ((fd (open-fold src)))
-                     (lambda (k) (declare (function k))
-                       (%with-fold (x fd) (funcall k (funcall f x))))))
-           :size-hint (pass-hint src)))
+          (%adapter (x src) (emit (funcall f x))))
         (let ((srcs (cons (iter it) (cl:map 'list #'iter its))))
           (make-iterator
            :sources srcs
@@ -121,187 +161,66 @@ iterator; (MAP 'SEQ:ITERATOR F IT ...) is the same thing."
   "Lazily keep the elements of IT satisfying PRED."
   (let ((p (ensure-fn pred)) (src (iter it)))
     (declare (function p))
-    (make-iterator
-     :sources (list src)
-     :next (lambda ()
-             (%with-next (nx src)
-               (lambda () (loop (multiple-value-bind (x ok) (funcall nx)
-                                  (when (or (not ok) (funcall p x)) (return (values x ok))))))))
-     :fold (lambda ()
-             (let ((fd (open-fold src)))
-               (lambda (k) (declare (function k))
-                 (%with-fold (x fd) (when (funcall p x) (funcall k x))))))
-     :size-hint (upper-hint src))))
+    (%adapter (x src :size-hint (upper-hint src))
+      (when (funcall p x) (emit x)))))
 
 (defun filter-map (f it)
   "Lazily apply F to each element, keeping the non-nil results."
   (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
-    (make-iterator
-     :sources (list src)
-     :next (lambda ()
-             (%with-next (nx src)
-               (lambda () (loop (multiple-value-bind (x ok) (funcall nx)
-                                  (unless ok (return (values nil nil)))
-                                  (let ((y (funcall f x)))
-                                    (when y (return (values y t)))))))))
-     :fold (lambda ()
-             (let ((fd (open-fold src)))
-               (lambda (k) (declare (function k))
-                 (%with-fold (x fd) (let ((y (funcall f x))) (when y (funcall k y)))))))
-     :size-hint (upper-hint src))))
+    (%adapter (x src :size-hint (upper-hint src))
+      (let ((y (funcall f x))) (when y (emit y))))))
 
 (defun take (n it)
   "The first N elements of IT.  Never pulls more than N elements from IT; the
 size hint is exact when that of IT is, or when IT is infinite."
   (check-type n (integer 0))
   (let ((src (iter it)))
-    (make-iterator
-     :sources (list src)
-     :next (lambda ()
-             (%with-next (nx src)
-               (let ((left n))
-                 (declare (type (integer 0) left))
-                 (lambda () (if (<= left 0) (values nil nil) (progn (decf left) (funcall nx)))))))
-     :fold (lambda ()
-             (let ((fd (open-fold src)) (left n))
-               (declare (type (integer 0) left))
-               (lambda (k) (declare (function k))
-                 (when (> left 0)
-                   (block take
-                     (%with-fold (x fd)
-                       (decf left)
-                       (funcall k x)
-                       (when (<= left 0) (return-from take))))))))
-     :size-hint (lambda ()
-                  (multiple-value-bind (lo hi) (size-hint src)
-                    (values (cl:min n lo) (if hi (cl:min n hi) n)))))))
+    (%adapter (x src :state ((left n)) :declare ((type (integer 0) left))
+                     :while (> left 0)
+                     :size-hint (lambda ()
+                                  (multiple-value-bind (lo hi) (size-hint src)
+                                    (values (cl:min n lo) (if hi (cl:min n hi) n)))))
+      (decf left)
+      (emit x))))
 
 (defun take-while (pred it)
   "Elements of IT up to, excluding, the first that fails PRED (which is consumed)."
   (let ((p (ensure-fn pred)) (src (iter it)))
     (declare (function p))
-    (make-iterator
-     :sources (list src)
-     :next (lambda ()
-             (%with-next (nx src)
-               (let ((done nil))
-                 (lambda ()
-                   (if done
-                       (values nil nil)
-                       (multiple-value-bind (x ok) (funcall nx)
-                         (cond ((not ok) (values nil nil))
-                               ((funcall p x) (values x t))
-                               (t (setf done t) (values nil nil)))))))))
-     :fold (lambda ()
-             (let ((fd (open-fold src)) (done nil))
-               (lambda (k) (declare (function k))
-                 (unless done
-                   (block fold
-                     (%with-fold (x fd)
-                       (if (funcall p x)
-                           (funcall k x)
-                           (progn (setf done t) (return-from fold)))))))))
-     :size-hint (upper-hint src))))
+    (%adapter (x src :size-hint (upper-hint src))
+      (if (funcall p x) (emit x) (stop)))))
 
 (defun skip (n it)
   "Drop the first N elements of IT (lazily, when a traversal starts pulling)."
   (check-type n (integer 0))
   (let ((src (iter it)))
-    (make-iterator
-     :sources (list src)
-     :next (lambda ()
-             (%with-next (nx src)
-               (let ((left n))
-                 (declare (type (integer 0) left))
-                 (lambda ()
-                   (loop while (> left 0)
-                         do (multiple-value-bind (x ok) (funcall nx)
-                              (declare (ignore x))
-                              (unless ok (setf left 0) (return))
-                              (decf left)))
-                   (funcall nx)))))
-     :fold (lambda ()
-             (let ((fd (open-fold src)) (left n))
-               (declare (type (integer 0) left))
-               (lambda (k) (declare (function k))
-                 (%with-fold (x fd)
-                   (if (> left 0) (decf left) (funcall k x))))))
-     :size-hint (lambda ()
-                  (multiple-value-bind (lo hi) (size-hint src)
-                    (values (cl:max 0 (- lo n)) (and hi (cl:max 0 (- hi n)))))))))
+    (%adapter (x src :state ((left n)) :declare ((type (integer 0) left))
+                     :size-hint (lambda ()
+                                  (multiple-value-bind (lo hi) (size-hint src)
+                                    (values (cl:max 0 (- lo n)) (and hi (cl:max 0 (- hi n)))))))
+      (if (> left 0) (decf left) (emit x)))))
 
 (defun enumerate (it)
   "Yield (index element) lists, indices counting from 0."
   (let ((src (iter it)))
-    (make-iterator
-     :sources (list src)
-     :next (lambda ()
-             (%with-next (nx src)
-               (let ((i 0))
-                 (declare (fixnum i))
-                 (lambda () (multiple-value-bind (x ok) (funcall nx)
-                              (if ok (values (list (prog1 i (incf i)) x) t) (values nil nil)))))))
-     :fold (lambda ()
-             (let ((fd (open-fold src)) (i 0))
-               (declare (fixnum i))
-               (lambda (k) (declare (function k))
-                 (%with-fold (x fd) (let ((j i)) (incf i) (funcall k (list j x)))))))
-     :size-hint (pass-hint src))))
+    (%adapter (x src :state ((i 0)) :declare ((fixnum i)))
+      (emit (list (prog1 i (incf i)) x)))))
 
 (defun map-while (f it)
   "Apply F to each element, ending the iteration at the first nil result."
   (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
-    (make-iterator
-     :sources (list src)
-     :next (lambda ()
-             (%with-next (nx src)
-               (let ((done nil))
-                 (lambda ()
-                   (if done
-                       (values nil nil)
-                       (multiple-value-bind (x ok) (funcall nx)
-                         (if ok
-                             (let ((y (funcall f x)))
-                               (if y (values y t) (progn (setf done t) (values nil nil))))
-                             (values nil nil))))))))
-     :fold (lambda ()
-             (let ((fd (open-fold src)) (done nil))
-               (lambda (k) (declare (function k))
-                 (unless done
-                   (block fold
-                     (%with-fold (x fd)
-                       (let ((y (funcall f x)))
-                         (if y
-                             (funcall k y)
-                             (progn (setf done t) (return-from fold))))))))))
-     :size-hint (upper-hint src))))
+    (%adapter (x src :size-hint (upper-hint src))
+      (let ((y (funcall f x))) (if y (emit y) (stop))))))
 
 (defun skip-while (pred it)
   "Drop the leading elements of IT that satisfy PRED, then yield the rest."
   (let ((p (ensure-fn pred)) (src (iter it)))
     (declare (function p))
-    (make-iterator
-     :sources (list src)
-     :next (lambda ()
-             (%with-next (nx src)
-               (let ((skipping t))
-                 (lambda ()
-                   (if skipping
-                       (loop (multiple-value-bind (x ok) (funcall nx)
-                               (unless ok (return (values nil nil)))
-                               (unless (funcall p x)
-                                 (setf skipping nil)
-                                 (return (values x t)))))
-                       (funcall nx))))))
-     :fold (lambda ()
-             (let ((fd (open-fold src)) (skipping t))
-               (lambda (k) (declare (function k))
-                 (%with-fold (x fd)
-                   (cond ((not skipping) (funcall k x))
-                         ((not (funcall p x)) (setf skipping nil) (funcall k x)))))))
-     :size-hint (upper-hint src))))
+    (%adapter (x src :state ((skipping t)) :size-hint (upper-hint src))
+      (cond ((not skipping) (emit x))
+            ((not (funcall p x)) (setf skipping nil) (emit x))))))
 
 (defun step-by (n it)
   "The first element of IT, then every Nth element after it.  N must be a
@@ -309,29 +228,13 @@ positive integer."
   (check-type n (integer 1))
   (let ((src (iter it)))
     (flet ((count-hint (r) (if (<= r 0) 0 (ceiling r n))))
-      (make-iterator
-       :sources (list src)
-       :next (lambda ()
-               (%with-next (nx src)
-                 (let ((c 0))
-                   (declare (type (integer 0) c))
-                   (lambda ()
-                     (loop (multiple-value-bind (x ok) (funcall nx)
-                             (unless ok (return (values nil nil)))
-                             (if (zerop c)
-                                 (progn (setf c (1- n)) (return (values x t)))
-                                 (decf c))))))))
-       :fold (lambda ()
-               (let ((fd (open-fold src)) (c 0))
-                 (declare (type (integer 0) c))
-                 (lambda (k) (declare (function k))
-                   (%with-fold (x fd)
-                     (if (zerop c)
-                         (progn (setf c (1- n)) (funcall k x))
-                         (decf c))))))
-       :size-hint (lambda ()
-                    (multiple-value-bind (lo hi) (size-hint src)
-                      (values (count-hint lo) (and hi (count-hint hi)))))))))
+      (%adapter (x src :state ((c 0)) :declare ((type (integer 0) c))
+                       :size-hint (lambda ()
+                                    (multiple-value-bind (lo hi) (size-hint src)
+                                      (values (count-hint lo) (and hi (count-hint hi))))))
+        (if (zerop c)
+            (progn (setf c (1- n)) (emit x))
+            (decf c))))))
 
 (defun chain (&rest its)
   "Concatenate the iterables ITS lazily.  Each is opened when the traversal
@@ -409,69 +312,31 @@ elements of each result in turn."
   "Lazily call F on each element as it passes through, for side effects."
   (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
-    (make-iterator
-     :sources (list src)
-     :next (lambda ()
-             (%with-next (nx src)
-               (lambda () (multiple-value-bind (x ok) (funcall nx)
-                            (when ok (funcall f x))
-                            (values x ok)))))
-     :fold (lambda ()
-             (let ((fd (open-fold src)))
-               (lambda (k) (declare (function k))
-                 (%with-fold (x fd) (funcall f x) (funcall k x)))))
-     :size-hint (pass-hint src))))
+    (%adapter (x src) (funcall f x) (emit x))))
 
 (defun scan (f init it)
   "Yield each successive accumulator (F acc x), starting from INIT (which
 itself is not yielded)."
   (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
-    (make-iterator
-     :sources (list src)
-     :next (lambda ()
-             (%with-next (nx src)
-               (let ((acc init))
-                 (lambda () (multiple-value-bind (x ok) (funcall nx)
-                              (if ok (values (setf acc (funcall f acc x)) t) (values nil nil)))))))
-     :fold (lambda ()
-             (let ((fd (open-fold src)) (acc init))
-               (lambda (k) (declare (function k))
-                 (%with-fold (x fd) (funcall k (setf acc (funcall f acc x)))))))
-     :size-hint (pass-hint src))))
+    (%adapter (x src :state ((acc init)))
+      (emit (setf acc (funcall f acc x))))))
 
 (defun chunks (n it)
   "Lists of up to N consecutive elements of IT (the last may be shorter).  N must
 be a positive integer."
   (check-type n (integer 1))
   (let ((src (iter it)))
-    (make-iterator
-     :sources (list src)
-     :next (lambda ()
-             (%with-next (nx src)
-               (lambda ()
-                 (let ((buf '()) (c 0))
-                   (declare (fixnum c))
-                   (loop (multiple-value-bind (x ok) (funcall nx)
-                           (unless ok (return))
-                           (push x buf)
-                           (when (= (incf c) n) (return))))
-                   (if buf (values (nreverse buf) t) (values nil nil))))))
-     :fold (lambda ()
-             (let ((fd (open-fold src)))
-               (lambda (k) (declare (function k))
-                 (let ((buf '()) (c 0))
-                   (declare (fixnum c))
-                   (%with-fold (x fd)
-                     (push x buf)
-                     (when (= (incf c) n)
-                       (let ((chunk (nreverse buf)))
-                         (setf buf '() c 0)
-                         (funcall k chunk))))
-                   (when buf (funcall k (nreverse buf)))))))
-     :size-hint (lambda ()
-                  (multiple-value-bind (lo hi) (size-hint src)
-                    (values (ceiling lo n) (and hi (ceiling hi n))))))))
+    (%adapter (x src :state ((buf '()) (c 0)) :declare ((fixnum c))
+                     :flush (when buf (emit (nreverse buf)))
+                     :size-hint (lambda ()
+                                  (multiple-value-bind (lo hi) (size-hint src)
+                                    (values (ceiling lo n) (and hi (ceiling hi n))))))
+      (push x buf)
+      (when (= (incf c) n)
+        (let ((chunk (nreverse buf)))
+          (setf buf '() c 0)
+          (emit chunk))))))
 
 (defun windows (n it)
   "Overlapping lists of exactly N consecutive elements of IT.  Fewer than N
@@ -565,22 +430,8 @@ once, so its first pass is buffered and replayed."
 its KEY and the KEY of the previously yielded element."
   (let ((test (ensure-fn test)) (key (and key (ensure-fn key))) (src (iter it)))
     (declare (function test))
-    (macrolet ((fresh-p (x)
-                 `(let ((kx (if key (funcall (the function key) ,x) ,x)))
-                    (if (and has-last (funcall test last kx))
-                        nil
-                        (progn (setf last kx has-last t) t)))))
-      (make-iterator
-       :sources (list src)
-       :next (lambda ()
-               (%with-next (nx src)
-                 (let ((last nil) (has-last nil))
-                   (lambda () (loop (multiple-value-bind (x ok) (funcall nx)
-                                      (unless ok (return (values nil nil)))
-                                      (when (fresh-p x) (return (values x t)))))))))
-       :fold (lambda ()
-               (let ((fd (open-fold src)) (last nil) (has-last nil))
-                 (lambda (k) (declare (function k))
-                   (%with-fold (x fd) (when (fresh-p x) (funcall k x))))))
-       :size-hint (upper-hint src)))))
-
+    (%adapter (x src :state ((last nil) (has-last nil)) :size-hint (upper-hint src))
+      (let ((kx (if key (funcall (the function key) x) x)))
+        (unless (and has-last (funcall test last kx))
+          (setf last kx has-last t)
+          (emit x))))))
