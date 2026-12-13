@@ -237,114 +237,109 @@ size hint is exact when that of IT is, or when IT is infinite."
                  (%with-fold (x fd) (let ((j i)) (incf i) (funcall k (list j x)))))))
      :size-hint (pass-hint src))))
 
-;;; ---------------------------------------------------------------------------
-;;; NOT YET PORTED to the opener protocol (old single-pass code, kept verbatim
-;;; for reference and disabled with #+(or)).  Port each one in the style above,
-;;; delete PEEK (it now lives on cursors, in iterator.lisp), and remove this
-;;; block.  Owner: the adapters workstream (docs/PLAN.md, Phase B).
-;;; ---------------------------------------------------------------------------
-#+(or)
-(progn
 (defun map-while (f it)
   "Apply F to each element, ending the iteration at the first nil result."
-  (let ((f (ensure-fn f)) (done nil))
+  (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
-    (with-source (src nx fd) it
-      (make-iterator
-       (lambda ()
-         (if done
-             (values nil nil)
-             (multiple-value-bind (x ok) (funcall nx)
-               (if ok
-                   (let ((y (funcall f x)))
-                     (if y (values y t) (progn (setf done t) (values nil nil))))
-                   (values nil nil)))))
-       :fold (lambda (k) (declare (function k))
-               (unless done
-                 (block fold
-                   (flet ((s (x) (let ((y (funcall f x)))
-                                   (if y
-                                       (funcall k y)
-                                       (progn (setf done t) (return-from fold))))))
-                     (declare (dynamic-extent #'s))
-                     (funcall fd #'s)))))
-       :size-hint (lambda () (if done (values 0 0) (funcall (the function (upper-hint src)))))))))
+    (make-iterator
+     :next (lambda ()
+             (%with-next (nx src)
+               (let ((done nil))
+                 (lambda ()
+                   (if done
+                       (values nil nil)
+                       (multiple-value-bind (x ok) (funcall nx)
+                         (if ok
+                             (let ((y (funcall f x)))
+                               (if y (values y t) (progn (setf done t) (values nil nil))))
+                             (values nil nil))))))))
+     :fold (lambda ()
+             (let ((fd (open-fold src)) (done nil))
+               (lambda (k) (declare (function k))
+                 (unless done
+                   (block fold
+                     (%with-fold (x fd)
+                       (let ((y (funcall f x)))
+                         (if y
+                             (funcall k y)
+                             (progn (setf done t) (return-from fold))))))))))
+     :size-hint (upper-hint src))))
 
 (defun skip-while (pred it)
   "Drop the leading elements of IT that satisfy PRED, then yield the rest."
-  (let ((p (ensure-fn pred)) (skipping t))
+  (let ((p (ensure-fn pred)) (src (iter it)))
     (declare (function p))
-    (with-source (src nx fd) it
-      (make-iterator
-       (lambda ()
-         (if skipping
-             (loop (multiple-value-bind (x ok) (funcall nx)
-                     (unless ok (return (values nil nil)))
-                     (unless (funcall p x)
-                       (setf skipping nil)
-                       (return (values x t)))))
-             (funcall nx)))
-       :fold (lambda (k) (declare (function k))
-               (block fold
-                 (when skipping
-                   (loop (multiple-value-bind (x ok) (funcall nx)
-                           (unless ok (return-from fold))
-                           (unless (funcall p x)
-                             (setf skipping nil)
-                             (funcall k x)
-                             (return)))))
-                 (funcall fd k)))
-       :size-hint (lambda ()
-                    (if skipping
-                        (funcall (the function (upper-hint src)))
-                        (size-hint src)))))))
+    (make-iterator
+     :next (lambda ()
+             (%with-next (nx src)
+               (let ((skipping t))
+                 (lambda ()
+                   (if skipping
+                       (loop (multiple-value-bind (x ok) (funcall nx)
+                               (unless ok (return (values nil nil)))
+                               (unless (funcall p x)
+                                 (setf skipping nil)
+                                 (return (values x t)))))
+                       (funcall nx))))))
+     :fold (lambda ()
+             (let ((fd (open-fold src)) (skipping t))
+               (lambda (k) (declare (function k))
+                 (%with-fold (x fd)
+                   (cond ((not skipping) (funcall k x))
+                         ((not (funcall p x)) (setf skipping nil) (funcall k x)))))))
+     :size-hint (upper-hint src))))
 
 (defun step-by (n it)
   "The first element of IT, then every Nth element after it.  N must be a
 positive integer."
   (check-type n (integer 1))
-  (with-source (src nx fd) it
-    (let ((c 0))
-      (declare (type (integer 0) c))
+  (let ((src (iter it)))
+    (flet ((count-hint (r) (if (<= r 0) 0 (ceiling r n))))
       (make-iterator
-       (lambda ()
-         (loop (multiple-value-bind (x ok) (funcall nx)
-                 (unless ok (return (values nil nil)))
-                 (if (zerop c)
-                     (progn (setf c (1- n)) (return (values x t)))
-                     (decf c)))))
-       :fold (lambda (k) (declare (function k))
-               (flet ((s (x) (if (zerop c)
-                                 (progn (setf c (1- n)) (funcall k x))
-                                 (decf c))))
-                 (declare (dynamic-extent #'s))
-                 (funcall fd #'s)))
+       :next (lambda ()
+               (%with-next (nx src)
+                 (let ((c 0))
+                   (declare (type (integer 0) c))
+                   (lambda ()
+                     (loop (multiple-value-bind (x ok) (funcall nx)
+                             (unless ok (return (values nil nil)))
+                             (if (zerop c)
+                                 (progn (setf c (1- n)) (return (values x t)))
+                                 (decf c))))))))
+       :fold (lambda ()
+               (let ((fd (open-fold src)) (c 0))
+                 (declare (type (integer 0) c))
+                 (lambda (k) (declare (function k))
+                   (%with-fold (x fd)
+                     (if (zerop c)
+                         (progn (setf c (1- n)) (funcall k x))
+                         (decf c))))))
        :size-hint (lambda ()
-                    (flet ((f (r) (if (<= r c) 0 (ceiling (- r c) n))))
-                      (multiple-value-bind (lo hi) (size-hint src)
-                        (values (f lo) (and hi (f hi))))))))))
+                    (multiple-value-bind (lo hi) (size-hint src)
+                      (values (count-hint lo) (and hi (count-hint hi)))))))))
 
 (defun chain (&rest its)
-  "Concatenate the iterables ITS lazily."
-  (let ((rest (cl:map 'list #'iter its)) (cur nil))
+  "Concatenate the iterables ITS lazily.  Each is opened when the traversal
+reaches it."
+  (let ((srcs (cl:map 'list #'iter its)))
     (make-iterator
-     (lambda ()
-       (loop
-         (when (null cur)
-           (when (null rest) (return (values nil nil)))
-           (setf cur (pop rest)))
-         (multiple-value-bind (x ok) (next cur)
-           (if ok (return (values x t)) (setf cur nil)))))
-     :fold (lambda (k) (declare (function k))
-             (loop
-               (when (null cur)
-                 (when (null rest) (return))
-                 (setf cur (pop rest)))
-               (funcall (the function (fold-fn cur)) k)
-               (setf cur nil)))
+     :next (lambda ()
+             (let ((rest srcs) (nx nil))
+               (lambda ()
+                 (loop
+                   (when (null nx)
+                     (when (null rest) (return (values nil nil)))
+                     (setf nx (open-next (pop rest))))
+                   (multiple-value-bind (x ok) (funcall (the function nx))
+                     (if ok (return (values x t)) (setf nx nil)))))))
+     :fold (lambda ()
+             (let ((rest srcs))
+               (lambda (k) (declare (function k))
+                 (loop (when (null rest) (return))
+                       (funcall (the function (open-fold (pop rest))) k)))))
      :size-hint (lambda ()
                   (let ((lo 0) (hi 0))
-                    (dolist (s (if cur (cons cur rest) rest))
+                    (dolist (s srcs)
                       (multiple-value-bind (l h) (size-hint s)
                         (setf lo (cl:min most-positive-fixnum (+ lo l)))
                         (setf hi (and hi h (+ hi h)))))
@@ -353,43 +348,40 @@ positive integer."
 (defun zip (it &rest its)
   "Lazily yield lists of lock-step elements of IT and ITS, stopping at the
 shortest.  Sources after the first are not pulled once an earlier one ends."
-  (let* ((srcs (cons (iter it) (cl:map 'list #'iter its)))
-         (nxs (cl:map 'list #'%next srcs)))
+  (let ((srcs (cons (iter it) (cl:map 'list #'iter its))))
     (make-iterator
-     (lambda ()
-       (let ((out '()))
-         (dolist (nx nxs (values (nreverse out) t))
-           (multiple-value-bind (x ok) (funcall (the function nx))
-             (unless ok (return (values nil nil)))
-             (push x out)))))
+     :next (lambda ()
+             (let ((nxs (cl:map 'list #'open-next srcs)))
+               (lambda ()
+                 (let ((out '()))
+                   (dolist (nx nxs (values (nreverse out) t))
+                     (multiple-value-bind (x ok) (funcall (the function nx))
+                       (unless ok (return (values nil nil)))
+                       (push x out)))))))
      :size-hint (min-hint srcs))))
 
 (defun flat-map (f it)
   "Apply F to each element of IT, which must return an iterable, and yield the
 elements of each result in turn."
-  (let ((f (ensure-fn f)) (inner nil))
+  (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
-    (with-source (src nx fd) it
-      (make-iterator
-       (lambda ()
-         (loop
-           (when inner
-             (multiple-value-bind (x ok) (next inner)
-               (if ok (return (values x t)) (setf inner nil))))
-           (multiple-value-bind (x ok) (funcall nx)
-             (unless ok (return (values nil nil)))
-             (setf inner (iter (funcall f x))))))
-       :fold (lambda (k) (declare (function k))
-               (when inner
-                 (funcall (the function (fold-fn inner)) k)
-                 (setf inner nil))
-               (flet ((s (x)
-                        (let ((in (iter (funcall f x))))
-                          (setf inner in)
-                          (funcall (the function (fold-fn in)) k)
-                          (setf inner nil))))
-                 (declare (dynamic-extent #'s))
-                 (funcall fd #'s)))))))
+    (make-iterator
+     :next (lambda ()
+             (%with-next (nx src)
+               (let ((inner nil))
+                 (lambda ()
+                   (loop
+                     (when inner
+                       (multiple-value-bind (x ok) (funcall (the function inner))
+                         (if ok (return (values x t)) (setf inner nil))))
+                     (multiple-value-bind (x ok) (funcall nx)
+                       (unless ok (return (values nil nil)))
+                       (setf inner (open-next (iter (funcall f x))))))))))
+     :fold (lambda ()
+             (let ((fd (open-fold src)))
+               (lambda (k) (declare (function k))
+                 (%with-fold (x fd)
+                   (%do-fold (y (iter (funcall f x))) (funcall k y)))))))))
 
 (defun flatten (it)
   "Flatten one level: IT's elements must themselves be iterables."
@@ -397,98 +389,65 @@ elements of each result in turn."
 
 (defun inspect (f it)
   "Call F on each element as it passes through, for side effects."
-  (let ((f (ensure-fn f)))
+  (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
-    (with-source (src nx fd) it
-      (make-iterator
-       (lambda () (multiple-value-bind (x ok) (funcall nx)
-                    (when ok (funcall f x))
-                    (values x ok)))
-       :fold (lambda (k) (declare (function k))
-               (flet ((s (x) (funcall f x) (funcall k x)))
-                 (declare (dynamic-extent #'s))
-                 (funcall fd #'s)))
-       :size-hint (pass-hint src)))))
+    (make-iterator
+     :next (lambda ()
+             (%with-next (nx src)
+               (lambda () (multiple-value-bind (x ok) (funcall nx)
+                            (when ok (funcall f x))
+                            (values x ok)))))
+     :fold (lambda ()
+             (let ((fd (open-fold src)))
+               (lambda (k) (declare (function k))
+                 (%with-fold (x fd) (funcall f x) (funcall k x)))))
+     :size-hint (pass-hint src))))
 
 (defun scan (f init it)
   "Yield each successive accumulator (F acc x), starting from INIT (which
 itself is not yielded)."
-  (let ((f (ensure-fn f)) (acc init))
+  (let ((f (ensure-fn f)) (src (iter it)))
     (declare (function f))
-    (with-source (src nx fd) it
-      (make-iterator
-       (lambda () (multiple-value-bind (x ok) (funcall nx)
-                    (if ok (values (setf acc (funcall f acc x)) t) (values nil nil))))
-       :fold (lambda (k) (declare (function k))
-               (flet ((s (x) (funcall k (setf acc (funcall f acc x)))))
-                 (declare (dynamic-extent #'s))
-                 (funcall fd #'s)))
-       :size-hint (pass-hint src)))))
-
-(defun peek (it)
-  "Return (values x t) for the next element of the iterator IT without consuming
-it, or (values nil nil) when exhausted.  Works on any iterator: one element is
-pulled and the iterator's closures are swapped for ones that deliver it first and
-then restore the originals.  Peek the outermost iterator: an adapter built on IT
-before the peek captured IT's closures and would not see a later peeked element."
-  (check-type it iterator)
-  (multiple-value-bind (x ok) (next it)
-    (if (not ok)
-        (values nil nil)
-        (let ((orig-next (%next it))
-              (orig-fold-slot (%fold it))
-              (orig-fold (fold-fn it))
-              (orig-hint (%size-hint it))
-              (pending t))
-          (declare (function orig-next orig-fold))
-          (flet ((restore ()
-                   (setf pending nil
-                         (%next it) orig-next
-                         (%fold it) orig-fold-slot
-                         (%size-hint it) orig-hint)))
-            (setf (%next it)
-                  (lambda () (if pending
-                                 (progn (restore) (values x t))
-                                 (funcall orig-next)))
-                  (%fold it)
-                  (lambda (k) (declare (function k))
-                    (when pending (restore) (funcall k x))
-                    (funcall orig-fold k))
-                  (%size-hint it)
-                  (lambda ()
-                    (multiple-value-bind (lo hi)
-                        (if orig-hint (funcall (the function orig-hint)) (values 0 nil))
-                      (if pending
-                          (values (1+ lo) (and hi (1+ hi)))
-                          (values lo hi))))))
-          (values x t)))))
+    (make-iterator
+     :next (lambda ()
+             (%with-next (nx src)
+               (let ((acc init))
+                 (lambda () (multiple-value-bind (x ok) (funcall nx)
+                              (if ok (values (setf acc (funcall f acc x)) t) (values nil nil)))))))
+     :fold (lambda ()
+             (let ((fd (open-fold src)) (acc init))
+               (lambda (k) (declare (function k))
+                 (%with-fold (x fd) (funcall k (setf acc (funcall f acc x)))))))
+     :size-hint (pass-hint src))))
 
 (defun chunks (n it)
   "Lists of up to N consecutive elements of IT (the last may be shorter).  N must
 be a positive integer."
   (check-type n (integer 1))
-  (with-source (src nx fd) it
+  (let ((src (iter it)))
     (make-iterator
-     (lambda ()
-       (let ((buf '()) (c 0))
-         (declare (fixnum c))
-         (loop (multiple-value-bind (x ok) (funcall nx)
-                 (unless ok (return))
-                 (push x buf)
-                 (when (= (incf c) n) (return))))
-         (if buf (values (nreverse buf) t) (values nil nil))))
-     :fold (lambda (k) (declare (function k))
-             (let ((buf '()) (c 0))
-               (declare (fixnum c))
-               (flet ((s (x)
-                        (push x buf)
-                        (when (= (incf c) n)
-                          (let ((chunk (nreverse buf)))
-                            (setf buf '() c 0)
-                            (funcall k chunk)))))
-                 (declare (dynamic-extent #'s))
-                 (funcall fd #'s))
-               (when buf (funcall k (nreverse buf)))))
+     :next (lambda ()
+             (%with-next (nx src)
+               (lambda ()
+                 (let ((buf '()) (c 0))
+                   (declare (fixnum c))
+                   (loop (multiple-value-bind (x ok) (funcall nx)
+                           (unless ok (return))
+                           (push x buf)
+                           (when (= (incf c) n) (return))))
+                   (if buf (values (nreverse buf) t) (values nil nil))))))
+     :fold (lambda ()
+             (let ((fd (open-fold src)))
+               (lambda (k) (declare (function k))
+                 (let ((buf '()) (c 0))
+                   (declare (fixnum c))
+                   (%with-fold (x fd)
+                     (push x buf)
+                     (when (= (incf c) n)
+                       (let ((chunk (nreverse buf)))
+                         (setf buf '() c 0)
+                         (funcall k chunk))))
+                   (when buf (funcall k (nreverse buf)))))))
      :size-hint (lambda ()
                   (multiple-value-bind (lo hi) (size-hint src)
                     (values (ceiling lo n) (and hi (ceiling hi n))))))))
@@ -497,93 +456,107 @@ be a positive integer."
   "Overlapping lists of exactly N consecutive elements of IT.  Fewer than N
 elements give an empty iterator.  N must be a positive integer."
   (check-type n (integer 1))
-  (with-source (src nx fd) it
-    (let ((ring (make-array n)) (filled 0) (head 0) (done nil))
-      (declare (simple-vector ring) (fixnum filled head))
-      (make-iterator
-       (lambda ()
-         (block win
-           (when done (return-from win (values nil nil)))
-           (if (< filled n)
-               (loop while (< filled n)
-                     do (multiple-value-bind (x ok) (funcall nx)
-                          (unless ok (setf done t) (return-from win (values nil nil)))
-                          (setf (svref ring filled) x)
-                          (incf filled)))
-               (multiple-value-bind (x ok) (funcall nx)
-                 (unless ok (setf done t) (return-from win (values nil nil)))
-                 (setf (svref ring head) x
-                       head (mod (1+ head) n))))
-           (let ((out '()))
-             (dotimes (j n)
-               (push (svref ring (mod (+ head (- n 1 j)) n)) out))
-             (values out t))))
-       :size-hint (lambda ()
-                    (if done
-                        (values 0 0)
-                        (multiple-value-bind (lo hi) (size-hint src)
-                          (flet ((f (r) (cl:max 0 (if (< filled n) (+ r filled (- n) 1) r))))
-                            (values (f lo) (and hi (f hi)))))))))))
+  (let ((src (iter it)))
+    (make-iterator
+     :next (lambda ()
+             (%with-next (nx src)
+               (let ((ring (make-array n)) (filled 0) (head 0) (done nil))
+                 (declare (simple-vector ring) (fixnum filled head))
+                 (lambda ()
+                   (block win
+                     (when done (return-from win (values nil nil)))
+                     (if (< filled n)
+                         (loop while (< filled n)
+                               do (multiple-value-bind (x ok) (funcall nx)
+                                    (unless ok (setf done t) (return-from win (values nil nil)))
+                                    (setf (svref ring filled) x)
+                                    (incf filled)))
+                         (multiple-value-bind (x ok) (funcall nx)
+                           (unless ok (setf done t) (return-from win (values nil nil)))
+                           (setf (svref ring head) x
+                                 head (mod (1+ head) n))))
+                     (let ((out '()))
+                       (dotimes (j n)
+                         (push (svref ring (mod (+ head (- n 1 j)) n)) out))
+                       (values out t)))))))
+     :size-hint (lambda ()
+                  (multiple-value-bind (lo hi) (size-hint src)
+                    (flet ((f (r) (cl:max 0 (+ (- r n) 1))))
+                      (values (f lo) (and hi (f hi)))))))))
 
 (defun cycle (it)
-  "Repeat the elements of IT forever.  The first pass is buffered while it is
-passed through; an empty IT gives an empty iterator."
-  (let ((buf '()) (replay nil) (i 0) (len 0))
-    (declare (fixnum i len))
-    (with-source (src nx fd) it
-      (labels ((start-replay ()
-                 (setf replay (coerce (nreverse buf) 'simple-vector)
-                       buf '()
-                       len (length (the simple-vector replay)))))
-        (make-iterator
-         (lambda ()
-           (block cyc
-             (when (null replay)
-               (multiple-value-bind (x ok) (funcall nx)
-                 (when ok (push x buf) (return-from cyc (values x t)))
-                 (start-replay)))
-             (if (zerop len)
-                 (values nil nil)
-                 (let ((x (svref (the simple-vector replay) i)))
-                   (setf i (if (= (1+ i) len) 0 (1+ i)))
-                   (values x t)))))
-         :fold (lambda (k) (declare (function k))
-                 (when (null replay)
-                   (flet ((s (x) (push x buf) (funcall k x)))
-                     (declare (dynamic-extent #'s))
-                     (funcall fd #'s))
-                   (start-replay))
-                 (when (plusp len)
-                   (let ((r replay))
-                     (declare (simple-vector r))
-                     (loop (let ((x (svref r i)))
+  "Repeat the elements of IT forever; an empty IT gives an empty iterator.  A
+re-iterable IT is reopened for each round.  A single-pass IT can only be read
+once, so its first pass is buffered and replayed."
+  (let ((src (iter it)))
+    (make-iterator
+     :next (lambda ()
+             (if (eq (%pass src) :multi)
+                 (let ((nx (open-next src)) (any nil) (done nil))
+                   (declare (function nx))
+                   (lambda ()
+                     (loop
+                       (when done (return (values nil nil)))
+                       (multiple-value-bind (x ok) (funcall nx)
+                         (cond (ok (setf any t) (return (values x t)))
+                               ((not any) (setf done t))
+                               (t (setf nx (open-next src) any nil)))))))
+                 (let ((nx (open-next src)) (buf '()) (replay nil) (i 0) (len 0))
+                   (declare (function nx) (fixnum i len))
+                   (lambda ()
+                     (block cyc
+                       (when (null replay)
+                         (multiple-value-bind (x ok) (funcall nx)
+                           (when ok (push x buf) (return-from cyc (values x t)))
+                           (setf replay (coerce (nreverse buf) 'simple-vector)
+                                 buf '()
+                                 len (length (the simple-vector replay)))))
+                       (if (zerop len)
+                           (values nil nil)
+                           (let ((x (svref (the simple-vector replay) i)))
                              (setf i (if (= (1+ i) len) 0 (1+ i)))
-                             (funcall k x))))))
-         :size-hint (lambda ()
-                      (cond ((and replay (zerop len)) (values 0 0))
-                            (t (values 0 nil)))))))))
+                             (values x t))))))))
+     :fold (lambda ()
+             (if (eq (%pass src) :multi)
+                 (lambda (k) (declare (function k))
+                   (loop (let ((any nil))
+                           (%do-fold (x src) (setf any t) (funcall k x))
+                           (unless any (return)))))
+                 (let ((fd (open-fold src)))
+                   (lambda (k) (declare (function k))
+                     (let ((buf '()))
+                       (%with-fold (x fd) (push x buf) (funcall k x))
+                       (when buf
+                         (let* ((r (coerce (nreverse buf) 'simple-vector)) (len (length r)) (i 0))
+                           (declare (simple-vector r) (fixnum i len))
+                           (loop (let ((x (svref r i)))
+                                   (setf i (if (= (1+ i) len) 0 (1+ i)))
+                                   (funcall k x))))))))))
+     :size-hint (lambda ()
+                  (multiple-value-bind (lo hi) (size-hint src)
+                    (declare (ignore lo))
+                    (if (eql hi 0) (values 0 0) (values 0 nil)))))))
 
 (defun dedup (it &key (test #'eql) key)
   "Drop consecutive duplicates: an element is dropped when TEST holds between
 its KEY and the KEY of the previously yielded element."
-  (let ((test (ensure-fn test)) (key (and key (ensure-fn key)))
-        (last nil) (has-last nil))
+  (let ((test (ensure-fn test)) (key (and key (ensure-fn key))) (src (iter it)))
     (declare (function test))
-    (with-source (src nx fd) it
-      (flet ((fresh-p (x)
-               (let ((kx (if key (funcall (the function key) x) x)))
-                 (if (and has-last (funcall test last kx))
-                     nil
-                     (progn (setf last kx has-last t) t)))))
-        (declare (inline fresh-p))
-        (make-iterator
-         (lambda () (loop (multiple-value-bind (x ok) (funcall nx)
-                            (unless ok (return (values nil nil)))
-                            (when (fresh-p x) (return (values x t))))))
-         :fold (lambda (k) (declare (function k))
-                 (flet ((s (x) (when (fresh-p x) (funcall k x))))
-                   (declare (dynamic-extent #'s))
-                   (funcall fd #'s)))
-         :size-hint (upper-hint src))))))
+    (macrolet ((fresh-p (x)
+                 `(let ((kx (if key (funcall (the function key) ,x) ,x)))
+                    (if (and has-last (funcall test last kx))
+                        nil
+                        (progn (setf last kx has-last t) t)))))
+      (make-iterator
+       :next (lambda ()
+               (%with-next (nx src)
+                 (let ((last nil) (has-last nil))
+                   (lambda () (loop (multiple-value-bind (x ok) (funcall nx)
+                                      (unless ok (return (values nil nil)))
+                                      (when (fresh-p x) (return (values x t)))))))))
+       :fold (lambda ()
+               (let ((fd (open-fold src)) (last nil) (has-last nil))
+                 (lambda (k) (declare (function k))
+                   (%with-fold (x fd) (when (fresh-p x) (funcall k x))))))
+       :size-hint (upper-hint src)))))
 
-) ; end #+(or)
