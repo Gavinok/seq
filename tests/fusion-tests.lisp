@@ -64,7 +64,9 @@
 (test fusion-happens
   (dolist (form '((it:sum (it:fmap #'1+ (it:range 10)))
                   (it:sum (it:range 10))
+                  (it:fold #'+ 0 (it:filter #'evenp (it:range 10)))
                   (it:reduce #'+ (it:take 3 (it:range)))
+                  (it:reduce #'+ (it:take 3 (it:range)) :initial-value 5)
                   (it:for-each #'print (it:zip '(1 2) '(3 4)))
                   (it:collect (it:chain '(1) '(2)))
                   (it:collect (it:enumerate '(1 2)) 'vector)
@@ -592,8 +594,8 @@
 
 (test macro-function-forms-are-inlined
   (let ((form '(it:sum (it:fmap (fx-lambda x (* 3 x)) (it:filter (fx-lambda x (evenp x)) (it:range 0 10))))))
-    (is (fusedp form))
-    (is (no-adapter-calls-p form)))
+    (is (not (search "ENSURE-FN" (prin1-to-string (funcall (compiler-macro-function 'it:sum) form nil)))))
+    (is (fusedp form)))
   (same (it:sum (it:fmap (fx-lambda x (* 3 x)) (it:filter (fx-lambda x (evenp x)) (it:range 0 100))))))
 
 (test dynamic-multi-iterable-map
