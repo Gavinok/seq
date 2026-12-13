@@ -64,7 +64,7 @@ and `iter` on lists, vectors, strings, hash tables (yields `(key . value)`) and 
 (it:collect (it:fmap #'+ '(1 2 3) #(10 20 30)))        ; => (11 22 33)   several iterables
 (it:collect (it:filter #'evenp (it:range 10)))        ; => (0 2 4 6 8)
 (it:collect (it:zip '(1 2 3) "abc"))                  ; => ((1 #\a) (2 #\b) (3 #\c))
-(it:collect (it:enumerate "ab"))                      ; => ((0 #\a) (1 #\b))
+(it:collect (it:enumerate "ab"))                      ; => ((0 . #\a) (1 . #\b))
 (it:collect (it:chunks 2 (it:range 5)))               ; => ((0 1) (2 3) (4))
 (it:collect (it:windows 2 (it:range 4)))              ; => ((0 1) (1 2) (2 3))
 (it:collect (it:flat-map (lambda (x) (list x x)) '(1 2)))  ; => (1 1 2 2)
@@ -138,6 +138,14 @@ Each traversal recomputes the elements (nothing is cached; `collect` if that is 
 `lines`, `chars`, and channels (`seq/conc`). A second traversal signals
 `seq:single-pass-error` instead of silently yielding nothing; `collect` the source first
 if you need it twice. Adapters over a single-pass source are single-pass too.
+
+**Printing.** A re-iterable iterator prints its first few elements, e.g.
+`#<SEQ:ITERATOR (0 1 2 3 4 ...)>` for `(it:range)`. The preview is read by a fresh
+traversal, so it runs that much of the pipeline (side effects in `fmap`/`tap` included).
+`seq:*print-preview*` sets how many elements to show (default 5, also limited by
+`*print-length*`; `nil` shows none). A preview that takes longer than 0.2 s, such as
+`(filter (constantly nil) (range))`, is abandoned. Single-pass iterators are never read by printing:
+they print as `#<SEQ:ITERATOR single-pass {…}>`, or `spent` once traversed.
 
 ### Using `cl:` functions on iterators
 
@@ -304,6 +312,10 @@ vector/list sources).
 | `elt` | O(n) walk from the start of a re-iterable iterator; an index past the end signals `sb-kernel:index-too-large-error` (a `type-error`); single-pass iterators signal `protocol-unimplemented` |
 | `sb-sequence:iterator-copy` | works on re-iterable iterators (reopens a traversal and skips); not for single-pass |
 | `(setf elt)`, `fill`, `replace`, `adjust-sequence` with an iterator target | signal `protocol-unimplemented` (read-only) |
+
+The `protocol-unimplemented` errors above are `seq:unknown-length-error` (a subclass of
+`sequence:protocol-unimplemented`, so either name works in `handler-case`); its message
+says what to do instead.
 
 SBCL checks `:start`/`:end` against `length` before generic dispatch for some functions, so
 these keywords fail on iterators **without an exact size hint**:

@@ -4,8 +4,7 @@
 ;;;; cursor's position and leaves it just after the last element consumed.
 ;;;; See docs/PLAN.md.
 (in-package #:seq)
-(declaim (optimize (speed 3) (safety 1) (debug 1))
-         (sb-ext:muffle-conditions sb-ext:compiler-note))
+(declaim (optimize (speed 3) (safety 1) (debug 1)))
 
 (defun fold (f init it)
   "Left fold: (F acc x) for each element of IT, starting from INIT.  Returns the final accumulator."
@@ -24,7 +23,7 @@
 (defun collect-simple-vector (src)
   "Collect SRC into a fresh simple-vector, preallocating when its size hint is exact."
   (multiple-value-bind (lo hi) (size-hint src)
-    (let* ((len (if (and hi (= lo hi)) lo 16))
+    (let* ((len (if (and (typep lo 'fixnum) (eql lo hi)) lo 16))
            (v (make-array len))
            (i 0))
       (declare (simple-vector v) (fixnum len i))
@@ -63,13 +62,13 @@ COERCE).  Vectors are preallocated when the size hint is exact."
 (defun sum (it)
   "Sum of the elements of IT; 0 when empty."
   (let ((acc 0) (src (iter it)))
-    (%do-fold (x src) (setf acc (+ acc (the number x))))
+    (%generic (%do-fold (x src) (setf acc (+ acc (the number x)))))
     acc))
 
 (defun product (it)
   "Product of the elements of IT; 1 when empty."
   (let ((acc 1) (src (iter it)))
-    (%do-fold (x src) (setf acc (* acc (the number x))))
+    (%generic (%do-fold (x src) (setf acc (* acc (the number x)))))
     acc))
 
 (defun size (it)
@@ -87,17 +86,12 @@ the size hint."
 ;;; accepted too.  See docs/PLAN.md, Phase 5.
 
 (defun %bounds-error (seq start end)
+  (declare (optimize (speed 1)))
   (let ((len (if (or (listp seq) (vectorp seq)) (length seq) 0)))
     (error 'sb-kernel:bounding-indices-bad-error
            :datum (cons start end)
            :expected-type `(cons (integer 0 ,len) (integer ,(if (integerp start) start 0) ,len))
            :object seq)))
-
-(defun %check-index (n)
-  "N, clamped to a fixnum, when it is a non-negative integer; a TYPE-ERROR otherwise."
-  (if (typep n '(integer 0))
-      (cl:min n most-positive-fixnum)
-      (error 'type-error :datum n :expected-type '(integer 0))))
 
 (defun %window-end (seq start end strict)
   "Validate the bounding indices START (already checked) and END (NIL or an
@@ -106,7 +100,7 @@ Vectors are always checked against their length; lists only when STRICT (when
 not, the scan itself signals if the list ends before the indices are reached,
 as CL:FIND does); iterators are never checked against a length."
   (declare (fixnum start))
-  (let ((e (and end (%check-index end))))
+  (let ((e (and end (%count-arg end 0 nil))))
     (when (and e (< e start)) (%bounds-error seq start end))
     (let ((len (cond ((vectorp seq) (length seq))
                      ((and strict (listp seq) (or (> start 0) e)) (length seq)))))
@@ -125,7 +119,7 @@ as CL:FIND does); iterators are never checked against a length."
 without a bounding-indices error (0 for everything else)."
   (declare (fixnum start))
   (if (and (not strict) (listp seq))
-      (cl:max start (if end (%check-index end) 0))
+      (cl:max start (if end (%count-arg end 0 nil) 0))
       0))
 
 (declaim (inline %reverse-scan-p))
@@ -138,7 +132,7 @@ until FN returns true.  With FROM-END, lists and vectors are scanned backwards
 and the return value of FN is the same; the caller must handle iterators, which
 are always scanned forwards (see %REVERSE-SCAN-P)."
   (declare (function fn))
-  (let* ((s (%check-index start))
+  (let* ((s (%count-arg start 0 nil))
          (e (%window-end seq s end (or strict from-end)))
          (lazy (and (not strict) (not from-end) (listp seq))))
     (declare (fixnum s e))
@@ -146,8 +140,9 @@ are always scanned forwards (see %REVERSE-SCAN-P)."
       ((and from-end (%reverse-scan-p seq from-end))
        (let* ((v (if (vectorp seq) seq (coerce seq 'simple-vector)))
               (e (cl:min e (length v))))
-         (loop for i of-type fixnum from (1- e) downto s
-               do (when (funcall fn (aref v i) i) (return)))))
+         (%generic                      ; any vector type
+           (loop for i of-type fixnum from (1- e) downto s
+                 do (when (funcall fn (aref v i) i) (return))))))
       ((>= s e)
        (when (and lazy (> s 0) (not (%list-reaches-p s seq)))
          (%bounds-error seq start end)))
@@ -159,7 +154,7 @@ are always scanned forwards (see %REVERSE-SCAN-P)."
              (when (and (>= i s) (funcall fn x i)) (return-from scan))
              (incf i)
              (when (>= i e) (return-from scan)))
-           (when (and lazy (< i (cl:max s (if end (%check-index end) 0))))
+           (when (and lazy (< i (cl:max s (if end (%count-arg end 0 nil) 0))))
              (%bounds-error seq start end))))))
     nil))
 
@@ -178,7 +173,7 @@ BOTH is true when :TEST and :TEST-NOT were both supplied."
         (test-not (let ((test-not (ensure-fn test-not)))
                     (declare (function test-not))
                     (lambda (x) (not (funcall test-not item x)))))
-        (t (lambda (x) (eql item x)))))
+        (t (lambda (x) (%generic (eql item x))))))
 
 (defun %pred-matcher (pred negate)
   (if negate (negate pred) (ensure-fn pred)))
@@ -284,7 +279,7 @@ the start of SEQ, not to :START."
 the range into a vector, which takes O(n) memory."
   (let* ((f (ensure-fn f))
          (key (and key (ensure-fn key)))
-         (s (%check-index start))
+         (s (%count-arg start 0 nil))
          (e (%window-end seq s end t))
          (src (iter seq)))
     (declare (function f) (fixnum s e))
@@ -383,9 +378,8 @@ returns (values x ok), ok being NIL for an empty IT."
 (defun nth (n it)
   "The element of IT at zero-based index N: (values x t), or (values nil nil)
 when IT is shorter.  Takes at most N+1 elements."
-  (check-type n (integer 0))
-  (let ((src (iter it)) (i n))
-    (declare (type (integer 0) i))
+  (let ((src (iter it)) (i (%count-arg n 0 nil)))
+    (declare (fixnum i))
     (block nth
       (%do-fold (x src)
         (when (zerop i) (return-from nth (values x t)))

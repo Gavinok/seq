@@ -13,6 +13,8 @@
    #:open-next #:open-fold
    #:cursor #:cursorp #:next #:peek
    #:single-pass-error #:single-pass-error-iterator
+   #:unknown-length-error #:unknown-length-error-hint
+   #:*print-preview*
    ;; sources
    #:range #:repeat #:iterate #:unfold #:from-fn #:once #:empty
    #:lines #:chars

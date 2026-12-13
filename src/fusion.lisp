@@ -146,14 +146,6 @@ walked in place; everything else is pulled through (OPEN-NEXT (ITER FORM))."
                              (,nx ,(pull))
                              (t (go ,done))))))))))
 
-(declaim (inline %count-arg))
-(defun %count-arg (n lower nil-ok)
-  "Check that N is an integer >= LOWER (or NIL when NIL-OK, meaning no limit) and
-clamp it to a fixnum, so that counters can be declared fixnum."
-  (cond ((and nil-ok (null n)) most-positive-fixnum)
-        ((and (integerp n) (>= n lower)) (cl:min n most-positive-fixnum))
-        (t (error 'type-error :datum n :expected-type `(integer ,lower)))))
-
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defmacro define-fusion-source (name (done-var &rest lambda-list) &body body)
     "Register an expander so that forms (NAME ...) are fused into loops.
@@ -386,7 +378,7 @@ lets the element through, and yields it."
                 (lambda (child)
                   (let ((x (gensym "X")))
                     `(let ((,x ,child))
-                       (list (prog1 ,i (setq ,i (1+ ,i))) ,x)))))))
+                       (cons (prog1 ,i (setq ,i (1+ ,i))) ,x)))))))
 
 (define-fusion-source chain (done &rest its)
   (if (null its)
@@ -432,7 +424,7 @@ lets the element through, and yields it."
     (if (fusion-recognize seq)
         ;; A literal chain is an iterator: no length to check against.
         (multiple-value-bind (b d n) (let ((*fusion-outer* nil)) (fusion-expand seq done))
-          (fusion-defer ss `(%check-index ,sv) 'fixnum)
+          (fusion-defer ss `(%count-arg ,sv 0 nil) 'fixnum)
           (fusion-defer e `(%window-end :chain ,ss ,ev ,strict) 'fixnum)
           (fusion-defer idx 0 'fixnum)
           (values b d
@@ -445,7 +437,7 @@ lets the element through, and yields it."
                         (when (<= ,idx ,ss) (go ,again)))
                      ,x)))
         (let ((sq (gensym "SQ")) (need (gensym "NEED")))
-          (fusion-defer ss `(%check-index ,sv) 'fixnum)
+          (fusion-defer ss `(%count-arg ,sv 0 nil) 'fixnum)
           (fusion-defer e `(%window-end ,sq ,ss ,ev ,strict) 'fixnum)
           (fusion-defer need `(%window-need ,sq ,ss ,ev ,strict) 'fixnum)
           (fusion-defer idx 0 'fixnum)

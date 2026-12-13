@@ -6,8 +6,7 @@
 ;;;; (:from-end, searches) collect into a vector first.  See docs/PLAN.md.
 (in-package #:seq)
 ;; speed 1 on purpose: nothing here is a hot path.
-(declaim (optimize (speed 1) (safety 1) (debug 1))
-         (sb-ext:muffle-conditions sb-ext:compiler-note))
+(declaim (optimize (speed 1) (safety 1) (debug 1)))
 
 (define-condition unknown-length-error (sequence:protocol-unimplemented)
   ((hint :initarg :hint :initform nil :reader unknown-length-error-hint))

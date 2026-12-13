@@ -52,6 +52,28 @@
     (is (equal '(1 2 3) (it:collect m)))
     (signals it:single-pass-error (it:collect m))))
 
+(test printing
+  (flet ((pr (x) (let ((*print-length* nil) (*package* (find-package :keyword)))
+                   (prin1-to-string x))))
+    (is (string= "#<SEQ:ITERATOR (0 1 2)>" (pr (it:range 3))))
+    (is (string= "#<SEQ:ITERATOR ()>" (pr (it:empty))))
+    (is (string= "#<SEQ:ITERATOR (0 1 2 3 4 ...)>" (pr (it:range))))
+    (is (string= "#<SEQ:ITERATOR (\"a\")>" (pr (it:iter '("a")))))
+    (let ((*print-length* 2) (*package* (find-package :keyword)))
+      (is (string= "#<SEQ:ITERATOR (0 1 ...)>" (prin1-to-string (it:range)))))
+    (let ((it:*print-preview* nil))
+      (is (search "#<SEQ:ITERATOR ... {" (pr (it:range 3)))))
+    ;; single-pass iterators are not read by printing
+    (let ((x (counter-iterator 3 :single-pass t)))
+      (is (search "single-pass" (pr x)))
+      (is (equal '(0 1 2) (it:collect x)))
+      (is (search "spent" (pr x))))
+    ;; an error while previewing doesn't break printing
+    (is (search "error while previewing"
+                (pr (it:fmap (lambda (x) (/ 1 x)) (it:range 3)))))
+    ;; nor does a preview that never finds an element
+    (is (search "preview timed out" (pr (it:filter (constantly nil) (it:range)))))))
+
 (test iterator-is-a-sequence
   (is (typep (counter-iterator 1) 'sequence))
   (is (it:iteratorp (counter-iterator 1)))

@@ -6,8 +6,7 @@
 ;;;; traversed any number of times.  Sources over external state (FROM-FN,
 ;;;; LINES, CHARS, function thunks) are single-pass.
 (in-package #:seq)
-(declaim (optimize (speed 3) (safety 1) (debug 1))
-         (sb-ext:muffle-conditions sb-ext:compiler-note))
+(declaim (optimize (speed 3) (safety 1) (debug 1)))
 
 (defun range (&optional (start nil start-p) (end nil end-p) (step 1))
   "Arithmetic progression.  (range) counts 0, 1, 2, ... forever; (range END)
@@ -21,22 +20,23 @@ is exact for finite rational ranges."
           (t (setf a start b end)))
     (unless (and (realp a) (realp step) (or (null b) (realp b)))
       (error 'type-error :datum (list a b step) :expected-type '(or real null)))
-    (when (zerop step) (error "RANGE: step must be non-zero."))
+    (when (%generic (zerop step)) (error "RANGE: step must be non-zero."))
     (cond
-      ;; infinite integer progression
+      ;; infinite integer progression (may grow into bignums)
       ((and (null b) (typep a 'fixnum) (typep step 'fixnum))
        (let ((a a) (step step))
          (declare (fixnum a step))
-         (%stepper ((cur a)) (values (prog1 cur (incf cur step)) t)
-                   :declare ((integer cur))
-                   :size-hint (lambda () (values most-positive-fixnum nil)))))
+         (%generic
+           (%stepper ((cur a)) (values (prog1 cur (incf cur step)) t)
+                     :declare ((integer cur))
+                     :size-hint (lambda () (values most-positive-fixnum nil))))))
       ;; finite fixnum progression; END+STEP fitting in a fixnum rules out overflow
       ((and (typep a 'fixnum) (typep b 'fixnum) (typep step 'fixnum)
             (typep (+ (the fixnum b) step) 'fixnum))
        (let ((a a) (end b) (step step))
          (declare (fixnum a end step))
          (macrolet ((fin (cmp total)
-                      `(let ((n (cl:max 0 ,total)))
+                      `(let ((n (%generic (cl:max 0 ,total))))
                          (%stepper ((cur a))
                                    (if (,cmp cur end)
                                        (values (prog1 cur (incf cur step)) t)
@@ -48,6 +48,7 @@ is exact for finite rational ranges."
                (fin > (ceiling (- a end) (- step)))))))
       ;; anything else: generic real arithmetic
       (t
+       (%generic
        (let* ((end b) (step step) (up (plusp step))
               (n (and end (rationalp a) (rationalp step) (rationalp end)
                       (cl:max 0 (if up
@@ -62,16 +63,15 @@ is exact for finite rational ranges."
                    :size-hint (lambda ()
                                 (cond ((null end) (values most-positive-fixnum nil))
                                       (n (values n n))
-                                      (t (values 0 nil))))))))))
+                                      (t (values 0 nil)))))))))))
 
 (defun repeat (x &optional n)
   "X forever, or N times when N is given.  Exact size hint when N is given."
   (if n
-      (let ((n n))
-        (declare (type (integer 0) n))
-        (%stepper ((left n))
+      (let ((k (%count-arg n 0 nil)))
+        (%stepper ((left k))
                   (if (> left 0) (progn (decf left) (values x t)) (values nil nil))
-                  :declare ((type (integer 0) left))
+                  :declare ((fixnum left))
                   :size-hint (lambda () (values n n))))
       (%stepper () (values x t)
                 :size-hint (lambda () (values most-positive-fixnum nil)))))
@@ -173,7 +173,7 @@ vectors and strings have specialised fast paths.  Exact size hint."
     ((simple-array character (*)) (%vector-iter v (simple-array character (*))))
     (simple-base-string (%vector-iter v simple-base-string))
     ((simple-array (unsigned-byte 8) (*)) (%vector-iter v (simple-array (unsigned-byte 8) (*))))
-    (t (%vector-iter v vector))))
+    (t (%generic (%vector-iter v vector)))))
 
 (defmethod iter ((h hash-table))
   "Iterate a hash table as (key . value) conses.  Each traversal snapshots the
@@ -191,11 +191,11 @@ starting a fresh sequence iterator for each traversal.  This is a method on T
 rather than on SEQUENCE because, in SBCL, a SEQUENCE method makes dispatch on
 ITERATOR (itself a SEQUENCE subclass) pick the wrong method after the first
 call.  Non-sequences are a TYPE-ERROR."
-  (unless (typep s 'sequence)
+  (unless (%generic (typep s 'sequence))
     (error 'type-error :datum s :expected-type '(or sequence hash-table)))
   (flet ((open1 ()
            (multiple-value-bind (state limit from-end step endp elt)
-               (sequence:make-sequence-iterator s)
+               (%generic (sequence:make-sequence-iterator s))
              (declare (function step endp elt))
              (lambda ()
                (if (funcall endp s state limit from-end)
@@ -205,6 +205,6 @@ call.  Non-sequences are a TYPE-ERROR."
                            t))))))
     (make-iterator
      :next #'open1
-     :size-hint (lambda ()
+     :size-hint (%hint
                   (let ((n (handler-case (sequence:length s) (error () nil))))
                     (if n (values n n) (values 0 nil)))))))

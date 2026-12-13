@@ -26,6 +26,7 @@
   ;; a single-pass iterator without an exact hint is not counted (that would consume it)
   (let ((g (gen 4)))
     (signals* sb-sequence:protocol-unimplemented (length g))
+    (signals* it:unknown-length-error (length g))
     (handler-case (length g)
       (sb-sequence:protocol-unimplemented (c)
         (is (search "single-pass" (princ-to-string c)))))

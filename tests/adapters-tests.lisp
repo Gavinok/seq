@@ -130,10 +130,10 @@
   (is (= 2 (counting (n) (it:collect (it:zip '(1 2) (it:fmap (lambda (x) (funcall n) x) (it:range))))))))
 
 (test enumerate-tests
-  (check-iterable (lambda () (it:enumerate '(a b c d))) '((0 a) (1 b) (2 c) (3 d)))
+  (check-iterable (lambda () (it:enumerate '(a b c d))) '((0 . a) (1 . b) (2 . c) (3 . d)))
   (check-iterable (lambda () (it:enumerate nil)) '())
-  (check-iterable (lambda () (it:enumerate (sp '(a b)))) '((0 a) (1 b)) :single-pass t)
-  (check-prefix (lambda () (it:enumerate (it:range))) '((0 0) (1 1)))
+  (check-iterable (lambda () (it:enumerate (sp '(a b)))) '((0 . a) (1 . b)) :single-pass t)
+  (check-prefix (lambda () (it:enumerate (it:range))) '((0 . 0) (1 . 1)))
   (is (equal '(4 4) (hint (it:enumerate '(a b c d))))))
 
 (test flat-map-tests

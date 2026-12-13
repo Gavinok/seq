@@ -24,6 +24,27 @@
 ;;;;    A cursor's hint is its iterator's minus the elements already taken.
 (in-package #:seq)
 
+(defmacro %generic (&body body)
+  "BODY with SBCL's efficiency notes muffled.  Only for code that is generic on
+purpose (any real, any vector, size hints that may be bignums) or cold (error
+paths), so that the notes left are the ones worth reading."
+  `(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note)) ,@body))
+
+(defmacro %hint (&body body)
+  "A :SIZE-HINT function whose arithmetic is generic (see %GENERIC)."
+  `(lambda () (%generic ,@body)))
+
+(declaim (inline %count-arg))
+(defun %count-arg (n lower nil-ok)
+  "Check that N is an integer >= LOWER (or NIL when NIL-OK, meaning no limit) and
+clamp it to a fixnum, so that counters can be declared fixnum.  No traversal can
+reach a count beyond MOST-POSITIVE-FIXNUM."
+  (declare (fixnum lower))
+  (cond ((and nil-ok (null n)) most-positive-fixnum)
+        ((typep n 'fixnum) (if (>= n lower) n (error 'type-error :datum n :expected-type `(integer ,lower))))
+        ((typep n 'unsigned-byte) most-positive-fixnum)
+        (t (error 'type-error :datum n :expected-type `(integer ,lower)))))
+
 (defclass iterator (sequence standard-object)
   ((open-next :initarg :next :type function :reader %open-next)
    (open-fold :initarg :fold :initform nil :type (or null function) :reader %open-fold)
@@ -146,6 +167,43 @@ iterable, it continues from its current position."
 (defmethod print-object ((c cursor) stream)
   (print-unreadable-object (c stream :type t :identity t)
     (format stream "~:[at ~D~;done~]" (cursor-done c) (cursor-taken c))))
+
+;;; Printing.  A re-iterable iterator shows its first few elements, read by a
+;;; fresh traversal of its own (so printing runs that much of the pipeline,
+;;; side effects included); a single-pass one is never read by printing.  The
+;;; preview is time-boxed, since e.g. (filter (constantly nil) (range)) never
+;;; yields.
+(defvar *print-preview* 5
+  "How many elements of a re-iterable ITERATOR to show when printing it
+(further limited by *PRINT-LENGTH*).  NIL or 0 shows none and never traverses.")
+
+(defun %preview (it n)
+  "Up to N elements of IT and whether there are more; :ERROR if reading signals,
+:TIMEOUT if it takes too long."
+  (declare (fixnum n))
+  (handler-case
+      (sb-ext:with-timeout 0.2
+        (let ((nx (open-next it)) (out '()))
+          (declare (function nx))
+          (dotimes (i n (values (nreverse out) (nth-value 1 (funcall nx))))
+            (multiple-value-bind (x ok) (funcall nx)
+              (unless ok (return (values (nreverse out) nil)))
+              (push x out)))))
+    (sb-ext:timeout () :timeout)
+    (error () :error)))
+
+(defmethod print-object ((it iterator) stream)
+  (let ((n (cl:min (or *print-preview* 0) (or *print-length* most-positive-fixnum))))
+    (if (or (not (eq (%pass it) :multi)) (<= n 0))
+        (print-unreadable-object (it stream :type t :identity t)
+          (princ (case (%pass it) (:single "single-pass") (:spent "spent") (t "..."))
+                 stream))
+        (multiple-value-bind (xs more) (%preview it n)
+          (print-unreadable-object (it stream :type t :identity (member xs (quote (:error :timeout))))
+            (case xs
+              (:error (princ "(error while previewing)" stream))
+              (:timeout (princ "(preview timed out)" stream))
+              (t (format stream "(~{~S~^ ~}~:[~;~:[ ~;~]...~])" xs more (null xs)))))))))
 
 (defgeneric iter (object)
   (:documentation "Return an ITERATOR over OBJECT (Rust's IntoIterator).

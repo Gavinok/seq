@@ -23,8 +23,7 @@
 ;;;;  * :size-hint describes a full traversal and is stateless: derive it from
 ;;;;    the sources' SIZE-HINTs and the adapter's parameters only.
 (in-package #:seq)
-(declaim (optimize (speed 3) (safety 1) (debug 1))
-         (sb-ext:muffle-conditions sb-ext:compiler-note))
+(declaim (optimize (speed 3) (safety 1) (debug 1)))
 
 (defmacro %with-fold ((x fd) &body body)
   "Call the fold function FD with a stack-allocated function of X running BODY."
@@ -50,7 +49,7 @@
 
 (defun min-hint (srcs)
   "Hint for lock-step adapters over SRCS: bounds of the shortest."
-  (lambda ()
+  (%hint
     (let ((lo most-positive-fixnum) (hi nil))
       (dolist (s srcs)
         (multiple-value-bind (l h) (size-hint s)
@@ -174,11 +173,10 @@ iterator; (MAP 'SEQ:ITERATOR F IT ...) is the same thing."
 (defun take (n it)
   "The first N elements of IT.  Never pulls more than N elements from IT; the
 size hint is exact when that of IT is, or when IT is infinite."
-  (check-type n (integer 0))
-  (let ((src (iter it)))
-    (%adapter (x src :state ((left n)) :declare ((type (integer 0) left))
+  (let ((src (iter it)) (k (%count-arg n 0 nil)))
+    (%adapter (x src :state ((left k)) :declare ((fixnum left))
                      :while (> left 0)
-                     :size-hint (lambda ()
+                     :size-hint (%hint
                                   (multiple-value-bind (lo hi) (size-hint src)
                                     (values (cl:min n lo) (if hi (cl:min n hi) n)))))
       (decf left)
@@ -193,19 +191,18 @@ size hint is exact when that of IT is, or when IT is infinite."
 
 (defun skip (n it)
   "Drop the first N elements of IT (lazily, when a traversal starts pulling)."
-  (check-type n (integer 0))
-  (let ((src (iter it)))
-    (%adapter (x src :state ((left n)) :declare ((type (integer 0) left))
-                     :size-hint (lambda ()
+  (let ((src (iter it)) (k (%count-arg n 0 nil)))
+    (%adapter (x src :state ((left k)) :declare ((fixnum left))
+                     :size-hint (%hint
                                   (multiple-value-bind (lo hi) (size-hint src)
                                     (values (cl:max 0 (- lo n)) (and hi (cl:max 0 (- hi n)))))))
       (if (> left 0) (decf left) (emit x)))))
 
 (defun enumerate (it)
-  "Yield (index element) lists, indices counting from 0."
+  "Yield (index . element) conses, indices counting from 0."
   (let ((src (iter it)))
     (%adapter (x src :state ((i 0)) :declare ((fixnum i)))
-      (emit (list (prog1 i (incf i)) x)))))
+      (emit (cons (prog1 i (incf i)) x)))))
 
 (defun map-while (f it)
   "Apply F to each element, ending the iteration at the first nil result."
@@ -225,16 +222,16 @@ size hint is exact when that of IT is, or when IT is infinite."
 (defun step-by (n it)
   "The first element of IT, then every Nth element after it.  N must be a
 positive integer."
-  (check-type n (integer 1))
-  (let ((src (iter it)))
-    (flet ((count-hint (r) (if (<= r 0) 0 (ceiling r n))))
-      (%adapter (x src :state ((c 0)) :declare ((type (integer 0) c))
-                       :size-hint (lambda ()
+  (let ((src (iter it)) (k (%count-arg n 1 nil)))
+    (declare (fixnum k))
+    (%adapter (x src :state ((c 0)) :declare ((fixnum c))
+                     :size-hint (%hint
+                                  (flet ((count-hint (r) (if (<= r 0) 0 (ceiling r n))))
                                     (multiple-value-bind (lo hi) (size-hint src)
-                                      (values (count-hint lo) (and hi (count-hint hi))))))
-        (if (zerop c)
-            (progn (setf c (1- n)) (emit x))
-            (decf c))))))
+                                      (values (count-hint lo) (and hi (count-hint hi)))))))
+      (if (zerop c)
+          (progn (setf c (1- k)) (emit x))
+          (decf c)))))
 
 (defun chain (&rest its)
   "Concatenate the iterables ITS lazily.  Each is opened when the traversal
@@ -256,7 +253,7 @@ reaches it."
                (lambda (k) (declare (function k))
                  (loop (when (null rest) (return))
                        (funcall (the function (open-fold (pop rest))) k)))))
-     :size-hint (lambda ()
+     :size-hint (%hint
                   (let ((lo 0) (hi 0))
                     (dolist (s srcs)
                       (multiple-value-bind (l h) (size-hint s)
@@ -325,15 +322,15 @@ itself is not yielded)."
 (defun chunks (n it)
   "Lists of up to N consecutive elements of IT (the last may be shorter).  N must
 be a positive integer."
-  (check-type n (integer 1))
-  (let ((src (iter it)))
+  (let ((src (iter it)) (k (%count-arg n 1 nil)))
+    (declare (fixnum k))
     (%adapter (x src :state ((buf '()) (c 0)) :declare ((fixnum c))
                      :flush (when buf (emit (nreverse buf)))
-                     :size-hint (lambda ()
+                     :size-hint (%hint
                                   (multiple-value-bind (lo hi) (size-hint src)
                                     (values (ceiling lo n) (and hi (ceiling hi n))))))
       (push x buf)
-      (when (= (incf c) n)
+      (when (= (incf c) k)
         (let ((chunk (nreverse buf)))
           (setf buf '() c 0)
           (emit chunk))))))
@@ -341,8 +338,8 @@ be a positive integer."
 (defun windows (n it)
   "Overlapping lists of exactly N consecutive elements of IT.  Fewer than N
 elements give an empty iterator.  N must be a positive integer."
-  (check-type n (integer 1))
-  (let ((src (iter it)))
+  (let ((src (iter it)) (n (%count-arg n 1 nil)))
+    (declare (fixnum n))
     (make-iterator
      :sources (list src)
      :next (lambda ()
@@ -366,7 +363,7 @@ elements give an empty iterator.  N must be a positive integer."
                        (dotimes (j n)
                          (push (svref ring (mod (+ head (- n 1 j)) n)) out))
                        (values out t)))))))
-     :size-hint (lambda ()
+     :size-hint (%hint
                   (multiple-value-bind (lo hi) (size-hint src)
                     (flet ((f (r) (cl:max 0 (+ (- r n) 1))))
                       (values (f lo) (and hi (f hi)))))))))
@@ -420,7 +417,7 @@ once, so its first pass is buffered and replayed."
                            (loop (let ((x (svref r i)))
                                    (setf i (if (= (1+ i) len) 0 (1+ i)))
                                    (funcall k x))))))))))
-     :size-hint (lambda ()
+     :size-hint (%hint
                   (multiple-value-bind (lo hi) (size-hint src)
                     (declare (ignore lo))
                     (if (eql hi 0) (values 0 0) (values 0 nil)))))))
