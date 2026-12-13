@@ -3,34 +3,25 @@
 #|
 exec ros dynamic-space-size=4096 -Q -- $0 "$@"
 |#
-;;;; Benchmarks.   ./bench.ros [poc|poc-small|conc|lib] [N]
-;;;;   poc        proof-of-concept approaches, N=10M (bench/*.lisp)
-;;;;   poc-small  every POC approach at N=1M
-;;;;   conc       POC channel/fiber integration with ../conc
-;;;;   lib        the seq library itself vs hand loops (bench/lib-bench.lisp)
+;;;; Benchmark of the seq library vs hand loops.   ./bench.ros [lib] [N]   (N defaults to 10M)
 (progn
   (ros:ensure-asdf)
   (unless (find-package :ql) (ros:quicklisp)))
 
 (defun main (&optional (mode "lib") n &rest argv)
   (declare (ignore argv))
+  (when (member mode '("-h" "--help" "help") :test #'string=)
+    (format t "usage: bench.ros [lib] [N]~%  N: workload size, default 10000000~%")
+    (uiop:quit 0))
+  (unless (string= mode "lib")
+    (format *error-output* "usage: bench.ros [lib] [N]~%")
+    (uiop:quit 2))
   (let* ((*compile-verbose* nil) (*compile-print* nil) (*load-verbose* nil)
          (here (directory-namestring *load-truename*))
          (bench (merge-pathnames "bench/" here))
          (n (and n (parse-integer n))))
-    (flet ((poc () (load (merge-pathnames "load.lisp" bench)))
-           (run (fn &rest args) (apply #'uiop:symbol-call :seq-bench fn args)))
-      (cond ((string= mode "poc")
-             (poc) (run :run-all :n (or n 10000000) :exclude (list "F clojure lazy-seq")))
-            ((string= mode "poc-small")
-             (poc) (run :run-all :n (or n 1000000) :reps 7))
-            ((string= mode "conc")
-             (load (merge-pathnames "load-conc.lisp" bench)) (run :run-conc))
-            ((string= mode "lib")
-             (progn (asdf:initialize-source-registry
-                     `(:source-registry (:directory ,here) :inherit-configuration))
-                    (asdf:load-asd (merge-pathnames "seq.asd" here)))
-             (load (merge-pathnames "load-lib.lisp" bench))
-             (uiop:symbol-call :seq-lib-bench :run-all :n (or n 10000000)))
-            (t (format *error-output* "usage: bench.ros [poc|poc-small|conc|lib] [N]~%")
-               (uiop:quit 2))))))
+    (asdf:initialize-source-registry
+     `(:source-registry (:directory ,here) :inherit-configuration))
+    (asdf:load-asd (merge-pathnames "seq.asd" here))
+    (load (merge-pathnames "load-lib.lisp" bench))
+    (uiop:symbol-call :seq-lib-bench :run-all :n (or n 10000000))))

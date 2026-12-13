@@ -27,7 +27,7 @@ or put the directory in `~/common-lisp/` / `ql:*local-project-directories*` and 
 Roswell scripts in the repository root: `./test.ros` (tests), `./bench.ros` (benchmarks).
 
 The package `seq` shadows `map reduce count count-if count-if-not find find-if find-if-not position
-position-if position-if-not nth` (see [CL compatibility](#cl-compatibility)), so use it
+position-if position-if-not nth` (see [Using `cl:` functions](#using-cl-functions-on-iterators)), so use it
 through a package-local nickname rather than `:use`:
 
 ```lisp
@@ -145,6 +145,16 @@ if you need it twice. Adapters over a single-pass source are single-pass too.
 
 ### Using `cl:` functions on iterators
 
+Every shadowed name (`map reduce count count-if count-if-not find find-if find-if-not
+position position-if position-if-not nth`) is a superset of the `cl:` function: a call valid
+for `cl:` takes the same arguments and gives the same primary value and errors. `seq` adds
+any iterable as the sequence argument, fusion, and extra values (`find` returns
+`(values x found-p)`). Names with no CL meaning were renamed instead of shadowed: lazy `map`
+is `fmap` (`(it:map 'it:iterator f ...)` is the same), `count` of everything is `size`,
+`min`/`max` are `minimum`/`maximum`, `last` is `last-elt`, `inspect` is `tap`, and the
+predicate forms are `find-if`/`position-if`. `->>` cannot thread calls that need keyword
+arguments, since the iterable must be last.
+
 ```lisp
 (reduce #'+ (it:fmap #'1+ (it:range 5)))                              ; => 15
 (it:find-if (lambda (x) (> x 100)) (it:fmap (lambda (x) (* x x)) (it:range)))  ; => 121
@@ -160,27 +170,6 @@ if you need it twice. Adapters over a single-pass source are single-pass too.
 ```
 
 See the [support matrix](#cl-interop-support-matrix) for the full list.
-
-### CL compatibility
-
-Every shadowed name (`map reduce count count-if count-if-not find find-if find-if-not position
-position-if position-if-not nth`) is a superset of the `cl:` function: a call that is valid
-for `cl:` takes the same arguments and keywords and gives the same primary value and errors.
-`seq` adds support for any iterable (iterators, hash tables, cursors), fusion at compile
-time, and possibly extra values (`find` returns `(values x found-p)`). Names with no CL
-meaning were renamed rather than shadowed:
-
-| seq | notes |
-|---|---|
-| `fmap` | lazy map; `(it:map 'it:iterator f …)` is the same, `(it:map 'list f …)` works like `cl:map` |
-| `size` | count of all elements (1-argument `count`) |
-| `minimum`, `maximum` | were `min`, `max` |
-| `last-elt` | was `last` |
-| `tap` | was `inspect` |
-| `find-if`, `position-if` | predicate forms; `find`/`position` take an item like CL |
-
-`reduce` matches `cl:reduce` (`:key :from-end :start :end :initial-value`). `->>` cannot thread
-calls that need keyword arguments, since the iterable must be last.
 
 ### Extending
 
@@ -252,12 +241,11 @@ fibers). It needs `conc.asd` to be findable by ASDF.
 
 Pass `(from-chan ch)` rather than a bare channel inside fibers. A bare channel goes through
 `(iter ch)`, which gives correct results but blocks the thread while waiting. Literal lambdas
-in a fiber must not contain yield points (a conc restriction). The channel itself costs
-roughly 300–400 ns per message, so the iterator layer adds little on top. Run the tests with `./test.ros --conc`.
+in a fiber must not contain yield points (a conc restriction). Run the tests with `./test.ros --conc`.
 
 ## How it works: three tiers
 
-1. **Fused.** Compiler macros on the consumers (`fold reduce for-each collect sum product
+1. **Fused** (about 1.2-1.4x a hand loop, 3-4x for the zip case; no allocation). Compiler macros on the consumers (`fold reduce for-each collect sum product
    size find find-if position position-if any all minimum maximum last-elt nth`) and on `do-iter` see a literal chain and
    rewrite it into a single `tagbody` loop with no iterator allocation. Sources `range repeat
    iterate once empty unfold from-fn` and adapters `fmap filter filter-map map-while take
@@ -265,11 +253,11 @@ roughly 300–400 ns per message, so the iterator layer adds little on top. Run 
    an opaque runtime iterator inside the loop (so fusion never changes results). Argument
    forms are evaluated exactly once, in order. Unknown sources get a runtime `typecase`
    fast path for lists and simple-vectors.
-2. **Dynamic.** When the chain isn't visible at compile time (built in a loop, passed
+2. **Dynamic** (about 9-17x a hand loop; 35x for lock-step zip). When the chain isn't visible at compile time (built in a loop, passed
    around, or `notinline`), you get closure chains. Each iterator has a `next` (pull) closure
    and optionally a `fold` (push) closure. Consumers use `fold`, which is much cheaper
    per element; lock-step adapters (`zip`, `take`, multi-argument `map`) use `next`.
-3. **`cl:` interop.** `sb-sequence` methods on `seq:iterator` let the standard
+3. **`cl:` interop** (about 1.1x the dynamic tier). `sb-sequence` methods on `seq:iterator` let the standard
    sequence functions run on iterators, using the `fold` closures where possible.
 
 ## Performance
@@ -286,24 +274,16 @@ fixnum loop; MB = bytes consed when over 1 MB):
 
 Workloads: W1 `range | filter even | map 3x | sum`; W2 `vector | map 1+ | filter (mod 3)=0 | sum`;
 W3 `range ∞ | filter | map | find-if`; W4 `map + (range N) (range ∞ | filter | map)` (a zip with an
-infinite source); W5 `range ∞ | filter | map | take N/2 | sum`. Numbers vary by machine and
-change as the fusion code is tuned; rerun the benchmark for current ones.
-
-When the whole chain fuses, the fused tier runs at 1.2–1.4× a hand loop and allocates nothing.
-W4 is the weakest case: its hand loop skips the filter algebraically, while the fused loop
-still runs two ranges, the filter and overflow-checked addition. The dynamic tier is about
-9–17× a hand loop (35× for lock-step zip) and works without the compiler seeing the chain.
-The `cl:` tier costs about 1.1× the dynamic tier.
-
-With `seq/conc`, channel cost dominates (about 300–400 ns per message), so a fused chain over
-`from-chan` runs at the same speed as a hand-written `do-channel` loop, and allocates about
-5 MB per million messages inside a fiber.
+infinite source); W5 `range ∞ | filter | map | take N/2 | sum`. Numbers vary by machine; rerun
+the benchmark for current ones. W4 is the weakest case because its hand loop skips the filter
+algebraically. With `seq/conc`, channel cost dominates (roughly 300-400 ns per message, measured
+once with a since-removed prototype benchmark), so a fused chain over `from-chan` runs at about
+the speed of a hand-written `do-channel` loop.
 
 ## `cl:` interop support matrix
 
-Iterators are re-iterable CL sequences: every function below runs its own traversal and leaves
-the iterator unchanged, so you can call several on the same iterator. A single-pass iterator
-supports one call; the next signals `seq:single-pass-error`. Results are lazy only where noted.
+Every function below runs its own traversal and leaves the iterator unchanged; a single-pass
+iterator supports one call. Results are lazy only where noted.
 "Exact" means the size hint has lower = upper (e.g. `range n`, `take n` of an exact source,
 vector/list sources).
 
@@ -347,28 +327,19 @@ exact hint everything works. `equal`/`equalp` compare iterators by identity.
 - **Holding an iterator holds its source.** An iterator over a big list keeps the list alive
   for as long as the iterator is reachable, since another traversal might need it. Elements
   computed by adapters are never retained.
-- **Single-pass sources** (`from-fn`, functions, `lines`, `chars`, channels) can be traversed
-  once; a second traversal signals `seq:single-pass-error`.
 - **No memoized seqs, on purpose.** A Clojure-style `lazy-seq` that caches realised cells
   keeps the head alive; under SBCL's conservative stack scanning the head stays reachable
-  from the stack and the whole realised sequence is retained. In the POC the unchunked
-  lazy-seq exhausted the heap at 10M elements, so the core has none. (`cycle` replays a
-  re-iterable source and buffers only the first pass of a single-pass one.)
+  from the stack and the whole realised sequence is retained, so the core has none.
+  (`cycle` replays a re-iterable source and buffers only a single-pass one.)
 - **SBCL only** for the `cl:` integration (it uses `sb-sequence`). The `seq:` API itself
   doesn't depend on that, but the system as written loads `sequence.lisp` unconditionally.
-- **SBCL 2.6.11 generic-dispatch bug.** A fresh generic function with methods on both a user
-  subclass of `sequence` (such as `seq:iterator`) and on `sequence` itself returns the
-  `sequence` method from the second call onward. SBCL's own `sb-sequence:` generics are
-  unaffected. If you define generics on iterators, don't specialize on `sequence`; use a `t`
-  method with `typep`, and test dispatch with repeated, interleaved calls.
-- `->>` appends the iterable last, so it cannot thread calls that need keyword arguments
-  (e.g. `(it:find 3 xs :key #'car)`); call those directly.
+- **SBCL 2.6.11 generic-dispatch bug.** If you define your own generics with methods on both
+  `seq:iterator` and `sequence`, the `sequence` method wins from the second call onward. Use a
+  `t` method with `typep` instead (details in `docs/PLAN.md`).
 - Fusion needs the chain to be literal at the consumer call site. Binding a chain to a
   variable first gives the (still correct, slower) dynamic tier.
 - A fused infinite `range` uses a fixnum counter when its start is at least 2^50 steps from
-  the fixnum limit. Starts closer to the limit use the generic path, so results match
-  the unfused version. A fixnum-path loop would need about 10^15 iterations to overflow; if
-  it ever does, it signals a type error at default safety.
+  the fixnum limit, and the generic path otherwise, so results match the unfused version.
 
 ## Tests and benchmarks
 
@@ -378,9 +349,6 @@ exact hint everything works. `equal`/`equalp` compare iterators by identity.
 ./test.ros --suite adapters-tests   # only the named suite(s)
 
 ./bench.ros lib          # library vs hand loops (N = 10M); ./bench.ros lib 1000000 for a quick run
-./bench.ros poc          # the original proof-of-concept approaches
-./bench.ros poc-small    # POC at N = 1M
-./bench.ros conc         # POC channel/fiber integration (needs ../conc)
 ```
 
 The design contract and phase notes are in [`docs/PLAN.md`](docs/PLAN.md).

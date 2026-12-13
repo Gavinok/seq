@@ -1,5 +1,4 @@
 ;;;; Benchmarks of the seq library itself against hand-written loops.
-;;;; Workloads are the same as the POC (see bench/workloads.lisp).
 ;;;;   hand      : plain loop
 ;;;;   fused     : literal chain, rewritten by the compiler macros
 ;;;;   dynamic   : same chain with seq functions notinline (closure chain)
