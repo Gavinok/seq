@@ -3,18 +3,17 @@
 #|
 exec ros dynamic-space-size=4096 -Q -- $0 "$@"
 |#
-;;;; Benchmark of the seq library vs hand loops.   ./bench.ros [lib] [N]   (N defaults to 10M)
+;;;; Benchmark of the seq library vs hand loops.   ./bench.ros [lib|compare|compare-inproc] [N] [RUNS]   (N defaults to 10M)
 (progn
   (ros:ensure-asdf)
   (unless (find-package :ql) (ros:quicklisp)))
 
 (defun main (&optional (mode "lib") n &rest argv)
-  (declare (ignore argv))
   (when (member mode '("-h" "--help" "help") :test #'string=)
-    (format t "usage: bench.ros [lib] [N]~%  N: workload size, default 10000000~%")
+    (format t "usage: bench.ros [lib|compare|compare-inproc] [N] [RUNS]~%  lib: seq vs hand loops~%  compare: seq vs hand loops, CL SERIES and extensible sequences, every cell in fresh processes (RUNS per cell, default 3)~%  compare-inproc: the same in one process (faster, but code placement can skew single cells)~%  N: workload size, default 10000000~%")
     (uiop:quit 0))
-  (unless (string= mode "lib")
-    (format *error-output* "usage: bench.ros [lib] [N]~%")
+  (unless (member mode '("lib" "compare" "compare-inproc") :test #'string=)
+    (format *error-output* "usage: bench.ros [lib|compare|compare-inproc] [N] [RUNS]~%")
     (uiop:quit 2))
   (let* ((*compile-verbose* nil) (*compile-print* nil) (*load-verbose* nil)
          (here (directory-namestring *load-truename*))
@@ -23,5 +22,13 @@ exec ros dynamic-space-size=4096 -Q -- $0 "$@"
     (asdf:initialize-source-registry
      `(:source-registry (:directory ,here) :inherit-configuration))
     (asdf:load-asd (merge-pathnames "seq.asd" here))
-    (load (merge-pathnames "load-lib.lisp" bench))
-    (uiop:symbol-call :seq-lib-bench :run-all :n (or n 10000000))))
+    (if (member mode '("compare" "compare-inproc") :test #'string=)
+        (progn (load (merge-pathnames "load-compare.lisp" bench))
+               (if (string= mode "compare")
+                   (uiop:symbol-call :seq-comparison-bench :compare-isolated
+                                     :n (or n 10000000)
+                                     :runs (if argv (parse-integer (first argv)) 3)
+                                     :here (pathname here))
+                   (uiop:symbol-call :seq-comparison-bench :run-all :n (or n 10000000))))
+        (progn (load (merge-pathnames "load-lib.lisp" bench))
+               (uiop:symbol-call :seq-lib-bench :run-all :n (or n 10000000))))))

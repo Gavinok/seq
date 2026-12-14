@@ -13,8 +13,20 @@
   (multiple-value-bind (sec nsec) (sb-unix:clock-gettime sb-unix:clock-monotonic)
     (+ (* sec 1000d0) (/ nsec 1d6))))
 
+(defvar *only* nil
+  "NIL: run every benchmark.  (WORKLOAD APPROACH): run just that cell, silently skip the
+others (used by the isolated runner's child processes).  :LIST: run nothing, only collect
+the cell names into *CELLS*.")
+(defvar *part* nil "Which part of the comparison the benchmarks being registered belong to.")
+(defvar *cells* nil "(part workload approach) for each cell seen in :LIST mode, newest first.")
+
 (defun run-bench (workload approach fn expected)
   "Warm up, run FN *REPS* times, record median ms and mean bytes consed."
+  (cond ((eq *only* :list)
+         (pushnew (list *part* workload approach) *cells* :test #'equal)
+         (return-from run-bench nil))
+        ((and *only* (not (equal *only* (list workload approach))))
+         (return-from run-bench nil)))
   (note-order workload '*workloads*)
   (note-order approach '*approaches*)
   (setf (gethash (list workload approach) *results*)
@@ -38,11 +50,13 @@
                 (format nil "~8,1f ms ~:[WRONG ~a~;~*~]" (getf r :ms) (getf r :ok) (getf r :result))))))
 
 (defun skip (workload approach why)
+  (when *only* (return-from skip nil))
   (note-order workload '*workloads*)
   (note-order approach '*approaches*)
   (setf (gethash (list workload approach) *results*) (list :na why)))
 
 (defun print-matrix (&key (baseline "hand loop"))
+  (when *only* (return-from print-matrix nil))
   (flet ((cell (w a)
            (let ((r (gethash (list w a) *results*))
                  (b (getf (gethash (list w baseline) *results*) :ms)))
