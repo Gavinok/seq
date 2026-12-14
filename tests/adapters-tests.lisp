@@ -191,6 +191,29 @@
     (is (equal '(11 13) (it:collect it)))
     (is (equal '(11 13) (it:collect it)))))
 
+;;; Vector inputs give subsequence groups (no :type); compare them with the
+;;; list path, group by group.
+(defun vgroup-cases ()
+  "(vector delimiter) pairs: strings, simple-vectors, bytes, empty, edges, runs."
+  (list (list "a,,b,c" #\,) (list ",a,b," #\,) (list ",,," #\,) (list "abc" #\,) (list "" #\,)
+        (list (coerce "x,yy,,z" 'base-string) #\,)
+        (list (vector 1 0 2 0 0 3 0) 0) (list (vector 0 1 2) 0) (list (vector) 0)
+        (list (make-array 7 :element-type '(unsigned-byte 8) :initial-contents '(5 0 0 6 7 0 8)) 0)
+        (list (make-array 0 :element-type '(unsigned-byte 8)) 0)))
+
+(defun vgroups-agree (make)
+  "True when (funcall MAKE v delim extra...) gives the same groups as with :TYPE 'LIST."
+  (loop for (v d) in (vgroup-cases)
+        always (equal (mapcar (lambda (g) (coerce g 'list)) (it:collect (funcall make v d)))
+                      (it:collect (funcall make v d :type 'list)))))
+
+(defun fp-string (string)
+  "A fill-pointer string whose backing array is longer than its fill pointer."
+  (let ((v (make-array (+ 3 (length string)) :element-type 'character :fill-pointer (length string)
+                                             :initial-element #\!)))
+    (replace v string)
+    v))
+
 (test chunks-tests
   (check-iterable (lambda () (it:chunks 2 (it:range 5))) '((0 1) (2 3) (4)))
   (check-iterable (lambda () (it:chunks 3 '(1 2 3 4 5 6))) '((1 2 3) (4 5 6)))
@@ -202,8 +225,28 @@
   (is (= 2 (counting (n) (take-list 1 (it:chunks 2 (it:fmap (lambda (x) (funcall n) x) (it:range)))))))
   (signals error (it:chunks 0 '(1)))
   ;; :type
+  (is (equal '("ab" "c") (it:collect (it:chunks 2 "abc"))))
+  (is (equal '((#\a #\b) (#\c)) (it:collect (it:chunks 2 "abc" :type 'list))))
   (check-iterable (lambda () (it:chunks 2 "abcde" :type 'string)) '("ab" "cd" "e"))
   (is (equalp '(#(0 1) #(2)) (it:collect (it:chunks 2 (it:range 3) :type 'vector))))
+  ;; vectors: subsequence groups, same results as the list path
+  (dolist (n '(1 2 3 100))
+    (is (vgroups-agree (lambda (v d &rest o) (declare (ignore d)) (apply #'it:chunks n v o)))))
+  (check-iterable (lambda () (it:chunks 2 "abcde")) '("ab" "cd" "e"))
+  (check-iterable (lambda () (it:chunks 2 "")) '())
+  (check-iterable (lambda () (it:chunks 2 (fp-string "abcde"))) '("ab" "cd" "e"))
+  (is (equal '(3 3) (hint (it:chunks 2 "abcde"))))
+  (is (equal '(2 2) (hint (it:chunks 3 (fp-string "abcde")))))
+  (is (every (lambda (g) (typep g 'base-string)) (it:collect (it:chunks 2 (coerce "abcde" 'base-string)))))
+  (is (every (lambda (g) (equal '(unsigned-byte 8) (array-element-type g)))
+             (it:collect (it:chunks 2 (make-array 5 :element-type '(unsigned-byte 8) :initial-element 1)))))
+  (is (equalp '(#(1 2) #(3)) (it:collect (it:chunks 2 (vector 1 2 3)))))
+  (is (equal '((#\a #\b)) (it:collect (it:chunks 2 "ab" :type 'list))))
+  ;; the length is read when each traversal starts
+  (let* ((v (fp-string "ab")) (it (it:chunks 2 v)))
+    (is (equal '("ab") (it:collect it)))
+    (setf (fill-pointer v) 4)
+    (is (equal '("ab" "!!") (it:collect it))))
   (let ((groups (it:collect (it:chunks 2 (it:range 3) :type 'it:seq))))
     (is (every #'it:seqp groups))
     (is (equal '((0 1) (2)) (mapcar #'it:collect groups)))))
@@ -222,8 +265,22 @@
   (is (= 3 (counting (n) (take-list 1 (it:windows 3 (it:fmap (lambda (x) (funcall n) x) (it:range)))))))
   (signals error (it:windows 0 '(1)))
   ;; :type
+  (is (equal '("ab" "bc") (it:collect (it:windows 2 "abc"))))
+  (is (equal '((#\a #\b) (#\b #\c)) (it:collect (it:windows 2 "abc" :type 'list))))
   (check-iterable (lambda () (it:windows 2 "abc" :type 'string)) '("ab" "bc"))
   (is (equalp '(#(0 1) #(1 2)) (it:collect (it:windows 2 (it:range 3) :type 'vector))))
+  ;; vectors
+  (dolist (n '(1 2 3 100))
+    (is (vgroups-agree (lambda (v d &rest o) (declare (ignore d)) (apply #'it:windows n v o)))))
+  (check-iterable (lambda () (it:windows 2 "abcd")) '("ab" "bc" "cd"))
+  (check-iterable (lambda () (it:windows 5 "abcd")) '())
+  (check-iterable (lambda () (it:windows 2 (fp-string "abc"))) '("ab" "bc"))
+  (is (equal '(3 3) (hint (it:windows 2 "abcd"))))
+  (is (equal '(0 0) (hint (it:windows 9 "abcd"))))
+  (is (every (lambda (g) (typep g 'base-string)) (it:collect (it:windows 2 (coerce "abcde" 'base-string)))))
+  (is (every (lambda (g) (equal '(unsigned-byte 8) (array-element-type g)))
+             (it:collect (it:windows 2 (make-array 5 :element-type '(unsigned-byte 8) :initial-element 1)))))
+  (is (equalp '(#(1 2) #(2 3)) (it:collect (it:windows 2 (vector 1 2 3)))))
   (is (every #'it:seqp (it:collect (it:windows 2 (it:range 3) :type 'it:seq)))))
 
 (test split-tests
@@ -247,6 +304,26 @@
   (is (equal '(1 nil) (hint (it:split 0 (it:range)))))
   (is (equal '(1 6) (hint (it:split 0 (it:range 5)))))
   (is (equal '(0 6) (hint (it:split 0 (it:range 5) :remove-empty t))))
+  ;; default type follows the input
+  (is (equal '("a" "" "b") (it:collect (it:split #\, "a,,b"))))
+  (is (equal '((#\a) (#\b)) (it:collect (it:split #\, "a,b" :type 'list))))
+  (is (equal '((1) (2)) (it:collect (it:split 0 '(1 0 2)))))
+  ;; vectors
+  (dolist (rm '(nil t))
+    (is (vgroups-agree (lambda (v d &rest o) (apply #'it:split d v :remove-empty rm o))))
+    (is (vgroups-agree (lambda (v d &rest o) (apply #'it:split d v :remove-empty rm :key #'identity o))))
+    (is (vgroups-agree (lambda (v d &rest o) (apply #'it:split d v :remove-empty rm :test #'eql o))))
+    (is (vgroups-agree (lambda (v d &rest o) (apply #'it:split d v :remove-empty rm :test-not (lambda (a b) (not (eql a b))) o)))))
+  (check-iterable (lambda () (it:split #\, ",a,,b,")) '("" "a" "" "b" ""))
+  (check-iterable (lambda () (it:split #\, ",a,,b," :remove-empty t)) '("a" "b"))
+  (check-iterable (lambda () (it:split #\, (fp-string "a,b,"))) '("a" "b" ""))
+  (is (equal '(1 6) (hint (it:split #\, "a,b,c"))))
+  (is (equal '(0 6) (hint (it:split #\, "a,b,c" :remove-empty t))))
+  (is (every (lambda (g) (typep g 'base-string)) (it:collect (it:split #\, (coerce "a,b" 'base-string)))))
+  (is (every (lambda (g) (equal '(unsigned-byte 8) (array-element-type g)))
+             (it:collect (it:split 0 (make-array 5 :element-type '(unsigned-byte 8) :initial-contents '(1 0 2 0 3))))))
+  (is (equalp '(#(1) #(2)) (it:collect (it:split 0 (vector 1 0 2)))))
+  (signals error (it:split 0 (vector 1) :test #'eql :test-not #'eql))
   ;; :type seq
   (is (every #'it:seqp (it:collect (it:split 0 '(1 0 2) :type 'it:seq)))))
 
@@ -255,7 +332,20 @@
   (check-iterable (lambda () (it:split-if #'upper-case-p "aBcDe" :type 'string)) '("a" "c" "e"))
   (check-iterable (lambda () (it:split-if #'evenp '(2 1 4) :remove-empty t)) '((1)))
   (check-iterable (lambda () (it:split-if #'zerop '((a . 1) (b . 0) (c . 2)) :key #'cdr))
-                  '(((a . 1)) ((c . 2)))))
+                  '(((a . 1)) ((c . 2))))
+  (is (equal '("a" "c") (it:collect (it:split-if #'upper-case-p "aBc"))))
+  (is (equal '((#\a) (#\c)) (it:collect (it:split-if #'upper-case-p "aBc" :type 'list))))
+  ;; vectors
+  (dolist (rm '(nil t))
+    (is (vgroups-agree (lambda (v d &rest o) (apply #'it:split-if (lambda (x) (eql x d)) v :remove-empty rm o))))
+    (is (vgroups-agree (lambda (v d &rest o) (apply #'it:split-if (lambda (x) (eql x d)) v :remove-empty rm :key #'identity o)))))
+  (check-iterable (lambda () (it:split-if #'upper-case-p "aBcDe")) '("a" "c" "e"))
+  (check-iterable (lambda () (it:split-if #'upper-case-p (fp-string "aBcD"))) '("a" "c" ""))
+  (check-iterable (lambda () (it:split-if #'upper-case-p "BaB" :remove-empty t)) '("a"))
+  (is (every (lambda (g) (typep g 'base-string))
+             (it:collect (it:split-if #'upper-case-p (coerce "aBc" 'base-string)))))
+  (is (equalp '(#(1) #(2)) (it:collect (it:split-if #'zerop (vector 1 0 2)))))
+  (is (equal '((1) (2)) (it:collect (it:split-if #'zerop '(1 0 2))))))
 
 (test cycle-tests
   (check-iterable (lambda () (it:take 7 (it:cycle '(1 2 3)))) '(1 2 3 1 2 3 1))

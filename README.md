@@ -68,7 +68,7 @@ Also: `seq` (lists, vectors, strings, hash tables as `(key . val)`), `once`, `em
 
 Also: `filter-map`, `map-while`, `take`, `take-while`, `skip`, `skip-while`, `step-by`, `dedup`, `chain`, `flatten` (deep, like `alexandria:flatten`), `tap` (side-effect hook).
 
-Grouping adapters (`chunks`, `windows`, `split`, `split-if`) yield lists by default; `:type` gives any type `collect` accepts (`'vector`, `'string`, ...) or `'seq:seq`. `split`/`split-if` follow `split-sequence` (`:test`, `:test-not`, `:key`, `:remove-empty`, empty groups kept); for its `:start`/`:end`/`:count`, compose with `skip`/`take`.
+Grouping adapters (`chunks`, `windows`, `split`, `split-if`) yield, for a vector (a string included), subsequences of it of the same type and element type, and lists for anything else; `:type` overrides that with any type `collect` accepts (`'vector`, `'string`, ...) or `'seq:seq`. `split`/`split-if` follow `split-sequence` (`:test`, `:test-not`, `:key`, `:remove-empty`, empty groups kept); for its `:start`/`:end`/`:count`, compose with `skip`/`take`.
 
 ### Consumers & Collecting
 

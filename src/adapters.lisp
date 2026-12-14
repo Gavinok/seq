@@ -360,9 +360,48 @@ itself is not yielded)."
     (%adapter (x src :state ((acc init)))
       (emit (setf acc (funcall f acc x))))))
 
-;;; Grouping adapters (CHUNKS, WINDOWS, SPLIT, SPLIT-IF) build each group as a
-;;; fresh list and take a :TYPE for the group: LIST (the default, no conversion),
-;;; SEQ:SEQ, or any type COLLECT accepts.
+;;; Grouping adapters (CHUNKS, WINDOWS, SPLIT, SPLIT-IF).  When IT is a vector
+;;; and no :TYPE is given, each group is a SUBSEQ of IT, so it has IT's type and
+;;; element type; the vector is scanned by index (%VECTOR-GROUPS).  Otherwise
+;;; each group is built as a list (the default) and converted for :TYPE: SEQ:SEQ,
+;;; or any type COLLECT accepts.  An explicit :TYPE always takes the list path.
+
+(defmacro %vector-groups ((it &key state declare size-hint) &body step)
+  "A seq of groups of the vector IT, specialised on the common vector types.
+STATE is a list of LET* bindings made for each traversal, after VEC (IT) and LEN
+(its length then) are bound; DECLARE are declarations for them.  STEP runs per
+pull and returns (values group t) or (values nil nil), advancing STATE itself;
+the :FOLD side is derived from it.  SIZE-HINT is a form returning the two hint
+values, in scope of VEC and LEN (read when the hint is asked for)."
+  (let ((v (gensym "V")) (st (gensym "STEP")) (k (gensym "K"))
+        (g (gensym "G")) (ok (gensym "OK")))
+    (flet ((one (type)
+             `(let ((vec ,v))
+                (declare (type ,type vec))
+                (make-seq
+                 :next (lambda ()
+                         (let* ((len (length vec)) ,@state)
+                           (declare (fixnum len) ,@declare)
+                           (lambda () ,@step)))
+                 :fold (lambda ()
+                         (let* ((len (length vec)) ,@state)
+                           (declare (fixnum len) ,@declare)
+                           (flet ((,st () ,@step))
+                             (declare (inline ,st))
+                             (lambda (,k)
+                               (declare (function ,k))
+                               (loop (multiple-value-bind (,g ,ok) (,st)
+                                       (unless ,ok (return))
+                                       (funcall ,k ,g)))))))
+                 :size-hint (lambda () (%generic (let ((len (length vec))) ,size-hint)))))))
+      `(let ((,v ,it))
+         (typecase ,v
+           (simple-vector ,(one 'simple-vector))
+           ((simple-array character (*)) ,(one '(simple-array character (*))))
+           ((simple-array (unsigned-byte 8) (*)) ,(one '(simple-array (unsigned-byte 8) (*))))
+           (t (if (typep ,v 'simple-base-string)
+                  ,(one 'simple-base-string)
+                  (%generic ,(one 'vector)))))))))
 
 (defun %grouper (type)
   "The conversion applied to each list group for the :TYPE argument TYPE: NIL
@@ -383,29 +422,53 @@ for LIST, otherwise a function of the list."
 (defun %group (wrap g)
   (if wrap (funcall (the function wrap) g) g))
 
-(defun chunks (n it &key (type 'list))
+(defun chunks (n it &key (type nil type-p))
   "Groups of up to N consecutive elements of IT (the last may be shorter).  N must
-be a positive integer.  Each group is a list, or of TYPE: SEQ:SEQ or any
-type COLLECT accepts."
-  (let ((src (seq it)) (k (%count-arg n 1 nil)) (wrap (%grouper type)))
+be a positive integer.  If IT is a vector, each group is a subsequence of it, of
+the same type; otherwise a list.  TYPE overrides that: SEQ:SEQ or any type
+COLLECT accepts."
+  (let ((k (%count-arg n 1 nil)))
     (declare (fixnum k))
-    (%adapter (x src :state ((buf '()) (c 0)) :declare ((fixnum c))
-                     :flush (when buf (emit (%group wrap (nreverse buf))))
-                     :size-hint (%hint
-                                  (multiple-value-bind (lo hi) (size-hint src)
-                                    (values (ceiling lo n) (and hi (ceiling hi n))))))
-      (push x buf)
-      (when (= (incf c) k)
-        (let ((chunk (nreverse buf)))
-          (setf buf '() c 0)
-          (emit (%group wrap chunk)))))))
+    (if (and (not type-p) (vectorp it))
+        (%vector-groups (it :state ((i 0)) :declare ((fixnum i))
+                            :size-hint (values (ceiling len k) (ceiling len k)))
+          (if (>= i len)
+              (values nil nil)
+              (let* ((s i) (e (if (> (- len s) k) (+ s k) len)))
+                (setf i e)
+                (values (subseq vec s e) t))))
+        (let ((src (seq it)) (wrap (%grouper (if type-p type 'list))))
+          (%adapter (x src :state ((buf '()) (c 0)) :declare ((fixnum c))
+                           :flush (when buf (emit (%group wrap (nreverse buf))))
+                           :size-hint (%hint
+                                        (multiple-value-bind (lo hi) (size-hint src)
+                                          (values (ceiling lo n) (and hi (ceiling hi n))))))
+            (push x buf)
+            (when (= (incf c) k)
+              (let ((chunk (nreverse buf)))
+                (setf buf '() c 0)
+                (emit (%group wrap chunk)))))))))
 
-(defun windows (n it &key (type 'list))
+(defun windows (n it &key (type nil type-p))
   "Overlapping groups of exactly N consecutive elements of IT.  Fewer than N
-elements give an empty seq.  N must be a positive integer.  Each group is a
-list, or of TYPE: SEQ:SEQ or any type COLLECT accepts."
-  (let ((src (seq it)) (n (%count-arg n 1 nil)) (wrap (%grouper type)))
+elements give an empty seq.  N must be a positive integer.  If IT is a vector,
+each group is a subsequence of it, of the same type; otherwise a list.  TYPE
+overrides that: SEQ:SEQ or any type COLLECT accepts."
+  (let ((n (%count-arg n 1 nil)))
     (declare (fixnum n))
+    (if (and (not type-p) (vectorp it))
+        (%vector-groups (it :state ((i 0)) :declare ((fixnum i))
+                            :size-hint (let ((r (cl:max 0 (+ (- len n) 1)))) (values r r)))
+          (if (> n (- len i))
+              (values nil nil)
+              (let ((s i))
+                (incf i)
+                (values (subseq vec s (+ s n)) t))))
+        (%list-windows n it (%grouper (if type-p type 'list))))))
+
+(defun %list-windows (n it wrap)
+  (declare (fixnum n))
+  (let ((src (seq it)))
     (make-seq
      :sources (list src)
      :next (lambda ()
@@ -434,37 +497,49 @@ list, or of TYPE: SEQ:SEQ or any type COLLECT accepts."
                     (flet ((f (r) (cl:max 0 (+ (- r n) 1))))
                       (values (f lo) (and hi (f hi)))))))))
 
-(defun %split (match it remove-empty type)
+(defun %split (match it remove-empty type type-p)
   "Groups of the elements of IT between elements satisfying MATCH."
   (declare (function match))
-  (let ((src (seq it)) (wrap (%grouper type)))
-    (%adapter (x src :state ((buf '()))
-                     :flush (unless (and remove-empty (null buf))
-                              (emit (%group wrap (nreverse buf))))
-                     :size-hint (%hint
-                                  (multiple-value-bind (lo hi) (size-hint src)
-                                    (declare (ignore lo))
-                                    (values (if remove-empty 0 1) (and hi (1+ hi))))))
-      (if (funcall match x)
-          (let ((g (nreverse buf)))
-            (setf buf '())
-            (when (or g (not remove-empty))
-              (emit (%group wrap g))))
-          (push x buf)))))
+  (if (and (not type-p) (vectorp it))
+      (%vector-groups (it :state ((i 0)) :declare ((fixnum i))
+                          :size-hint (values (if remove-empty 0 1) (1+ len)))
+        (loop
+          (when (> i len) (return (values nil nil)))
+          (let ((s i) (e i))
+            (declare (fixnum s e))
+            (loop while (and (< e len) (not (funcall match (aref vec e)))) do (incf e))
+            (setf i (1+ e))
+            (unless (and remove-empty (= s e))
+              (return (values (subseq vec s e) t))))))
+      (let ((src (seq it)) (wrap (%grouper (if type-p type 'list))))
+        (%adapter (x src :state ((buf '()))
+                         :flush (unless (and remove-empty (null buf))
+                                  (emit (%group wrap (nreverse buf))))
+                         :size-hint (%hint
+                                      (multiple-value-bind (lo hi) (size-hint src)
+                                        (declare (ignore lo))
+                                        (values (if remove-empty 0 1) (and hi (1+ hi))))))
+          (if (funcall match x)
+              (let ((g (nreverse buf)))
+                (setf buf '())
+                (when (or g (not remove-empty))
+                  (emit (%group wrap g))))
+              (push x buf))))))
 
-(defun split (item it &key key (test nil test-p) (test-not nil test-not-p) remove-empty (type 'list))
+(defun split (item it &key key (test nil test-p) (test-not nil test-not-p) remove-empty (type nil type-p))
   "Lazily split IT into the groups of elements between delimiters: elements
 matching ITEM under TEST / TEST-NOT and KEY, as for CL:FIND.  Delimiters are
 dropped.  Like SPLIT-SEQUENCE, empty groups are kept (\"a,,b\" gives three
-groups, \"\" gives one) unless REMOVE-EMPTY.  Each group is a list, or of TYPE:
-SEQ:SEQ or any type COLLECT accepts, e.g. STRING.  For SPLIT-SEQUENCE's
-:START, :END and :COUNT, compose with SKIP and TAKE."
+groups, \"\" gives one) unless REMOVE-EMPTY.  If IT is a vector (a string
+included), each group is a subsequence of it, of the same type; otherwise a
+list.  TYPE overrides that: SEQ:SEQ or any type COLLECT accepts.  For
+SPLIT-SEQUENCE's :START, :END and :COUNT, compose with SKIP and TAKE."
   (%split (%keyed (%item-matcher item test test-not (and test-p test-not-p)) key)
-          it remove-empty type))
+          it remove-empty type type-p))
 
-(defun split-if (pred it &key key remove-empty (type 'list))
+(defun split-if (pred it &key key remove-empty (type nil type-p))
   "Like SPLIT, with delimiters the elements whose KEY satisfies PRED."
-  (%split (%keyed (ensure-fn pred) key) it remove-empty type))
+  (%split (%keyed (ensure-fn pred) key) it remove-empty type type-p))
 
 (defun cycle (it)
   "Repeat the elements of IT forever; an empty IT gives an empty seq.  A
