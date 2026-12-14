@@ -452,7 +452,7 @@ lets the element through, and yields it."
       (expand-unknown `(map ,result-type ,f ,it ,@its) done t)))
 
 ;;; Bounding indices (:start/:end) of CL-style consumers.  (%WINDOW seq start end
-;;; ss strict) is START and END (variables or constants, bound after SEQ) applied to
+;;; ss strict) applies START and END (variables or constants, bound after SEQ) to
 ;;; SEQ.  SS is bound to the checked start, so a consumer can add it to an index.
 
 (define-fusion-source %window (done seq sv ev ss strict)

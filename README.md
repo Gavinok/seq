@@ -97,7 +97,7 @@ Optional-result consumers return `(values value found-p)` or `(values nil nil)`.
 
 ### Re-iterability, Single-Pass Sources & Cursors
 
-Seqs are immutable recipes—reusing one traverses from the start (recomputing elements without caching; `collect` if that is expensive):
+Seqs are immutable recipes. Reusing one traverses from the start and recomputes elements without caching; `collect` if that is expensive:
 
 ```lisp
 (let ((sq (it:fmap (lambda (x) (* x x)) (it:range 5))))
@@ -129,7 +129,7 @@ On SBCL (`sb-sequence`), standard sequence functions work directly on seqs:
 - **Lazy / infinite-safe:** `find`/`position` (and `-if`/`-if-not`), `some`/`every`/`notany`/`notevery`, `remove`/`delete`/`substitute` (return lazy seqs), `subseq`, `map`/`concatenate`/`merge` into `'seq:seq`, `loop … being the elements of`.
 - **Single-pass traversal:** `reduce`, `count`, `map`/`concatenate`/`merge`/`coerce` into `'list`, `mismatch`.
 - **Buffers (finite only):** `sort`, `stable-sort`, `reverse`, `remove-duplicates`, `copy-seq`, `search`, and `:from-end` calls.
-- **Exact size hint required:** coercing/mapping into `'vector`/`'string`, and `:start`/`:end` on `count`, `remove`, `delete`, `substitute`, `remove-duplicates`, `mismatch`, and `search`. Without an exact hint, these signal `seq:unknown-length-error` (a `sequence:protocol-unimplemented` subclass)—use `it:collect`, `it:skip`, or `it:take` instead.
+- **Exact size hint required:** coercing/mapping into `'vector`/`'string`, and `:start`/`:end` on `count`, `remove`, `delete`, `substitute`, `remove-duplicates`, `mismatch`, and `search`. Without an exact hint, these signal `seq:unknown-length-error` (a `sequence:protocol-unimplemented` subclass). Use `it:collect`, `it:skip`, or `it:take` instead.
 - **Read-only:** mutating ops (`(setf elt)`, `fill`, `replace`) signal `protocol-unimplemented`.
 
 ## How It Works & Performance

@@ -115,7 +115,7 @@ SIZE-HINT  the :SIZE-HINT function (default: SRC's own)."
 
 (defun fmap (f it &rest its)
   "Lazily apply F to each element of IT; with several iterables, to the
-lock-step elements of all of them, stopping at the shortest.  Returns an
+lock-step elements of all of them, stopping at the shortest.  Returns a
 seq; (MAP 'SEQ:SEQ F IT ...) is the same thing."
   (let ((f (ensure-fn f)))
     (declare (function f))
@@ -183,7 +183,7 @@ size hint is exact when that of IT is, or when IT is infinite."
       (emit x))))
 
 (defun take-while (pred it)
-  "Elements of IT up to, excluding, the first that fails PRED (which is consumed)."
+  "Elements of IT before the first that fails PRED.  That element is consumed."
   (let ((p (ensure-fn pred)) (src (seq it)))
     (declare (function p))
     (%adapter (x src :size-hint (upper-hint src))

@@ -196,7 +196,7 @@ entries when it starts, so the table may be modified during iteration."
 #+sbcl
 (defmethod seq ((s t))
   "Iterate any other extensible sequence through the sequence-iterator protocol,
-starting a fresh sequence seq for each traversal.  This is a method on T
+opening a new sequence iterator for each traversal.  This is a method on T
 rather than on SEQUENCE because, in SBCL, a SEQUENCE method makes dispatch on
 SEQ (itself a SEQUENCE subclass) pick the wrong method after the first
 call.  Non-sequences are a TYPE-ERROR."
