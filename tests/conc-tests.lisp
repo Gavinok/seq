@@ -36,35 +36,35 @@
         ((consp tree) (or (contains-symbol-p (car tree) name)
                           (contains-symbol-p (cdr tree) name)))))
 
-;;; iter on channels
+;;; seq on channels
 
 (test iter-channel-methods
-  (let ((it (it:iter (filled-channel '(1 2 3 4)))))
-    (is (typep it 'it:iterator))
+  (let ((it (it:seq (filled-channel '(1 2 3 4)))))
+    (is (typep it 'it:seq))
     (is (equal '(1 2 3 4) (it:collect it)))
     (signals it:single-pass-error (it:collect it)))
-  (is (= 10 (funcall #'it:sum (it:iter (filled-channel '(1 2 3 4))))))
-  (is (null (funcall #'it:collect (it:iter (filled-channel '())))))
+  (is (= 10 (funcall #'it:sum (it:seq (filled-channel '(1 2 3 4))))))
+  (is (null (funcall #'it:collect (it:seq (filled-channel '())))))
   (is (equal '(2 4) (funcall #'it:collect
                              (it:filter #'evenp (it:from-chan (filled-channel '(1 2 3 4)))))))
   (signals type-error (it:from-chan 42)))
 
 (test channel-iterators-are-single-pass
-  (dolist (make (list #'it:iter #'it:from-chan))
+  (dolist (make (list #'it:seq #'it:from-chan))
     (let* ((ch (conc:make-channel 8)) (it (funcall make ch)))
       (conc:send ch 1) (conc:send ch 2)
       (is (equal '(1 2) (progn (conc:close-channel ch) (it:collect it))))
       (signals it:single-pass-error (it:collect it))
       (signals it:single-pass-error (it:sum it))))
-  ;; a fresh ITER on the same channel sees later values
+  ;; a fresh SEQ on the same channel sees later values
   (let ((ch (conc:make-channel 8)))
     (conc:send ch 1) (conc:send ch 2)
-    (is (equal '(1) (it:collect (it:take 1 (it:iter ch)))))
+    (is (equal '(1) (it:collect (it:take 1 (it:seq ch)))))
     (conc:send ch 3) (conc:close-channel ch)
     (is (equal '(2 3) (it:collect (it:from-chan ch))))))
 
 (test channel-cursor-peek
-  (let* ((ch (filled-channel '(1 2 3 4 5))) (c (it:cursor (it:iter ch))))
+  (let* ((ch (filled-channel '(1 2 3 4 5))) (c (it:cursor (it:seq ch))))
     (is (equal '(1 t) (multiple-value-list (it:peek c))))
     (is (equal '(1 t) (multiple-value-list (it:peek c))))
     (is (= 1 (it:next c)))
@@ -86,7 +86,7 @@
   (let ((exp (funcall (compiler-macro-function 'it:sum)
                       '(it:sum (it:fmap (lambda (x) (* 2 x)) (it:from-chan ch))) nil)))
     (is (contains-symbol-p exp "RECV"))
-    (is (not (contains-symbol-p exp "MAKE-ITERATOR")))
+    (is (not (contains-symbol-p exp "MAKE-SEQ")))
     (is (not (contains-symbol-p exp "FROM-CHAN")))))
 
 (defmacro both-ways (form &rest fns)
@@ -110,10 +110,10 @@
       (check (multiple-value-list (it:maximum (it:enumerate (it:from-chan ch)) :key #'car)))
       (check (it:collect (it:fmap #'+ (it:from-chan ch) (it:range 1000)))))))
 
-(test do-iter-on-channel
+(test do-seq-on-channel
   (let ((ch (filled-channel '(1 2 3 4 5 6))) (seen '()))
     (is (eq :stopped
-            (it:do-iter (x (it:filter #'oddp (it:from-chan ch)) (nreverse seen))
+            (it:do-seq (x (it:filter #'oddp (it:from-chan ch)) (nreverse seen))
               (push x seen)
               (when (= x 3) (return :stopped)))))
     (is (equal '(1 3) (reverse seen)))
@@ -176,8 +176,8 @@
   (let ((ch (filled-channel '(1 2 3 4 5 6))))
     (is (it:some #'evenp (it:from-chan ch)))
     (is (equal '(3 4 5 6) (drain ch))))
-  ;; the dynamic iterator keeps the same invariant
-  (let* ((ch (filled-channel '(1 2 3 4 5 6))) (c (it:cursor (it:iter ch))))
+  ;; the dynamic seq keeps the same invariant
+  (let* ((ch (filled-channel '(1 2 3 4 5 6))) (c (it:cursor (it:seq ch))))
     (is (= 2 (funcall #'it:find-if #'evenp c)))
     (is (equal '(3 4) (funcall #'it:collect (it:take 2 c))))
     (is (equal '(5 6) (drain ch)))))
@@ -207,15 +207,15 @@
     (conc:spawn-fiber (conc:send res (it:sum (it:from-chan b))))
     (is (= 39800 (await res)))))
 
-(test fiber-do-iter-early-exit
+(test fiber-do-seq-early-exit
   (let ((ch (filled-channel '(1 2 3 4 5 6))))
     (is (eq :found
-            (in-fiber (it:do-iter (x (it:from-chan ch) :none)
+            (in-fiber (it:do-seq (x (it:from-chan ch) :none)
                         (when (> x 2) (return :found))))))
     (is (equal '(4 5 6) (drain ch))))
   (let ((ch (filled-channel '(1 2 3))) (acc '()))
     (is (equal '(:done (3 2 1))
-               (in-fiber (it:do-iter (x (it:from-chan ch))
+               (in-fiber (it:do-seq (x (it:from-chan ch))
                            (push x acc))
                          (list :done acc))))))
 
@@ -244,14 +244,14 @@
     (dolist (form '((it:sum (it:fmap (lambda (x) x) (it:from-chan ch)))
                     (it:find-if #'evenp (it:from-chan ch))
                     (it:collect (it:take 3 (it:from-chan ch)))
-                    (it:do-iter (x (it:from-chan ch)) (print x))
+                    (it:do-seq (x (it:from-chan ch)) (print x))
                     (it:send-all '(1 2) ch)))
       (let ((out (cps form)))
         (is (contains-symbol-p out (if (eq (car form) 'it:send-all)
                                        "%CPS-CONC:SEND"
                                        "%CPS-CONC:RECV"))
             "~S: no parking primitive" form)))
-    ;; a bare channel is an opaque iterator: nothing to park on
+    ;; a bare channel is an opaque seq: nothing to park on
     (is (not (contains-symbol-p (cps '(it:sum ch)) "%CPS-CONC:RECV")))))
 
 (test many-fibers-on-one-thread-do-not-deadlock

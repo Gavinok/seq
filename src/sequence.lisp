@@ -1,8 +1,8 @@
-;;;; CL integration: SEQ:ITERATOR is a CL:SEQUENCE.  Methods on the sb-sequence
+;;;; CL integration: SEQ:SEQ is a CL:SEQUENCE.  Methods on the sb-sequence
 ;;;; generics (nickname SEQUENCE:) make the standard sequence functions work on
-;;;; iterators.  Every operation runs its own traversal and leaves the iterator
-;;;; unchanged (a single-pass iterator supports one).  Sequence-returning
-;;;; functions return lazy iterators; keywords needing the whole sequence
+;;;; seqs.  Every operation runs its own traversal and leaves the seq
+;;;; unchanged (a single-pass seq supports one).  Sequence-returning
+;;;; functions return lazy seqs; keywords needing the whole sequence
 ;;;; (:from-end, searches) collect into a vector first.  See docs/PLAN.md.
 (in-package #:seq)
 ;; speed 1 on purpose: nothing here is a hot path.
@@ -15,17 +15,17 @@
                      (sequence:protocol-unimplemented-operation c)
                      (type-error-datum c)
                      (or (unknown-length-error-hint c)
-                         "an iterator has no random access; use SEQ:COLLECT first"))))
+                         "a seq has no random access; use SEQ:COLLECT first"))))
   (:documentation "Signalled (as SEQUENCE:PROTOCOL-UNIMPLEMENTED) for sequence
-operations that an iterator cannot support."))
+operations that a seq cannot support."))
 
 (defun unsupported (it operation hint)
   (error 'unknown-length-error :datum it :expected-type 'sequence
                                :operation operation :hint hint))
 
-(defmethod sequence:length ((it iterator))
+(defmethod sequence:length ((it seq))
   "The exact size hint when there is one; otherwise counts a traversal.  An
-infinite iterator never returns.  A single-pass iterator without an exact hint
+infinite seq never returns.  A single-pass seq without an exact hint
 signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
   (multiple-value-bind (lo hi) (size-hint it)
     (cond ((and hi (= lo hi)) lo)
@@ -34,10 +34,10 @@ signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
                         "it is single-pass and its size hint is not exact; use SEQ:COUNT or SEQ:COLLECT"))
           (t (size it)))))
 
-(defmethod sequence:elt ((it iterator) index)
+(defmethod sequence:elt ((it seq) index)
   "The element at INDEX, found by walking a traversal: O(INDEX).  An index past
 the end signals SB-KERNEL:INDEX-TOO-LARGE-ERROR, as for a list.  A single-pass
-iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
+seq signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
   (check-type index (integer 0))
   (when (single-pass-p it)
     (unsupported it 'elt "it is single-pass and would be consumed; use SEQ:CURSOR or SEQ:COLLECT"))
@@ -49,11 +49,11 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
     (error 'sb-kernel:index-too-large-error
            :datum index :expected-type `(integer 0 (,n)) :sequence it)))
 
-(defmethod (setf sequence:elt) (new (it iterator) index)
+(defmethod (setf sequence:elt) (new (it seq) index)
   (declare (ignore new index))
-  (unsupported it '(setf elt) "iterators are read-only"))
+  (unsupported it '(setf elt) "seqs are read-only"))
 
-(defmethod sequence:emptyp ((it iterator))
+(defmethod sequence:emptyp ((it seq))
   (multiple-value-bind (lo hi) (size-hint it)
     (cond ((plusp lo) nil)
           ((eql hi 0) t)
@@ -62,22 +62,22 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
                         "it is single-pass, and checking would consume an element; use SEQ:CURSOR and SEQ:PEEK"))
           (t (not (nth-value 1 (funcall (the function (open-next it)))))))))
 
-(defmethod sequence:adjust-sequence ((it iterator) length &key initial-element initial-contents)
+(defmethod sequence:adjust-sequence ((it seq) length &key initial-element initial-contents)
   (declare (ignore length initial-element initial-contents))
-  (unsupported it 'adjust-sequence "iterators have a fixed, unknown length"))
+  (unsupported it 'adjust-sequence "seqs have a fixed, unknown length"))
 
-(defmethod sequence:fill ((it iterator) item &key start end)
+(defmethod sequence:fill ((it seq) item &key start end)
   (declare (ignore item start end))
-  (unsupported it 'fill "iterators are read-only"))
+  (unsupported it 'fill "seqs are read-only"))
 
-(defmethod sequence:replace ((it iterator) other &key start1 end1 start2 end2)
+(defmethod sequence:replace ((it seq) other &key start1 end1 start2 end2)
   (declare (ignore other start1 end1 start2 end2))
-  (unsupported it 'replace "iterators are read-only"))
+  (unsupported it 'replace "seqs are read-only"))
 
 ;;; Windows and helpers
 
 (defun window (it start end)
-  "IT restricted to the indices [START, END) as a lazy iterator (IT itself when unrestricted)."
+  "IT restricted to the indices [START, END) as a lazy seq (IT itself when unrestricted)."
   (let ((start (or start 0)) (src it))
     (when (and end (< end start))
       (error "Bounding indices ~S and ~S are invalid." start end))
@@ -98,7 +98,7 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
 ;;; The sb-sequence iteration protocol.  Its state is (cursor start end): a
 ;;; seq:CURSOR over the window (pulled lazily, so a consumer that stops early never
 ;;; over-pulls) and the window's bounds, so indices are absolute and a copy can
-;;; open a second traversal (O(position); not for single-pass iterators).
+;;; open a second traversal (O(position); not for single-pass seqs).
 
 (declaim (inline pstate-cursor))
 (defun pstate-cursor (state) (the cursor (car state)))
@@ -118,25 +118,25 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
       (loop repeat (cursor-taken c) do (next (pstate-cursor new)))
       new)))
 
-(defmethod sequence:make-simple-sequence-iterator ((it iterator) &key from-end start end)
+(defmethod sequence:make-simple-sequence-iterator ((it seq) &key from-end start end)
   (if from-end
       (sequence:make-simple-sequence-iterator (vector-of it start end) :from-end t)
       (values (make-pstate it start end) nil nil)))
 
-(defmethod sequence:iterator-step ((it iterator) state from-end)
+(defmethod sequence:iterator-step ((it seq) state from-end)
   (declare (ignore from-end))
   (pstate-step state))
-(defmethod sequence:iterator-endp ((it iterator) state limit from-end)
+(defmethod sequence:iterator-endp ((it seq) state limit from-end)
   (declare (ignore limit from-end))
   (pstate-endp state))
-(defmethod sequence:iterator-element ((it iterator) state)
+(defmethod sequence:iterator-element ((it seq) state)
   (pstate-element state))
-(defmethod sequence:iterator-index ((it iterator) state)
+(defmethod sequence:iterator-index ((it seq) state)
   (pstate-index state))
-(defmethod sequence:iterator-copy ((it iterator) state)
+(defmethod sequence:iterator-copy ((it seq) state)
   (pstate-copy it state))
 
-(defmethod sequence:make-sequence-iterator ((it iterator) &key from-end start end)
+(defmethod sequence:make-sequence-iterator ((it seq) &key from-end start end)
   (if from-end
       (sequence:make-sequence-iterator (vector-of it start end) :from-end t)
       (values (make-pstate it start end) nil nil
@@ -144,19 +144,19 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
               (lambda (seq st lim fe) (declare (ignore seq lim fe)) (pstate-endp st))
               (lambda (seq st) (declare (ignore seq)) (pstate-element st))
               (lambda (new seq st) (declare (ignore new st))
-                (unsupported seq '(setf elt) "iterators are read-only"))
+                (unsupported seq '(setf elt) "seqs are read-only"))
               (lambda (seq st) (declare (ignore seq)) (pstate-index st))
               #'pstate-copy)))
 
 ;;; Consumers: the same cores as the SEQ: functions.  SBCL passes every keyword
 ;;; (NIL when not given), so :TEST and :TEST-NOT clash here only when both are non-NIL.
 
-(defmethod sequence:reduce (function (it iterator) &rest keys &key start &allow-other-keys)
+(defmethod sequence:reduce (function (it seq) &rest keys &key start &allow-other-keys)
   (apply #'reduce function it :start (or start 0) keys))
 
 (macrolet ((def (name lead matcher result &key item)
              `(defmethod ,(intern (string name) '#:sb-sequence)
-                  (,@lead (it iterator) &key from-end start end
+                  (,@lead (it seq) &key from-end start end
                                            ,@(if item '(test test-not key) '(key)))
                 (declare (ignorable from-end))
                 (let ((match ,matcher) (start (or start 0)))
@@ -177,7 +177,7 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
 ;;; Lazy edits: remove, delete, substitute
 
 (defun edit-iterator (it pred start end count new removep)
-  "Lazy iterator over IT where elements at indices [START, END) matching PRED are
+  "Lazy seq over IT where elements at indices [START, END) matching PRED are
 dropped (REMOVEP) or replaced by NEW, at most COUNT of them."
   (declare (function pred))
   (let ((start (or start 0))
@@ -197,9 +197,9 @@ dropped (REMOVEP) or replaced by NEW, at most COUNT of them."
 
 (defun edit (it pred from-end count new removep start end fallback)
   "Lazy unless FROM-END and COUNT are both given; then FALLBACK is called with a
-vector of all remaining elements and its result is wrapped in an iterator."
+vector of all remaining elements and its result is wrapped in a seq."
   (if (and from-end count)
-      (iter (funcall (the function fallback) (vector-of it)))
+      (seq (funcall (the function fallback) (vector-of it)))
       (edit-iterator it pred start end count new removep)))
 
 (defun test-keys (test test-not key)
@@ -217,7 +217,7 @@ tested value is the last of it and, for substitutions, NEW is the first."
                     (tested (car (cl:last lead)))
                     (new (and (not removep) (first lead)))
                     (kind (cond (item :item) ((search "NOT" (string name)) :ifnot) (t :if))))
-               `(defmethod ,sym (,@lead (it iterator)
+               `(defmethod ,sym (,@lead (it seq)
                                  &key from-end start end count
                                    ,@(if item '(test test-not key) '(key)))
                   (edit it
@@ -244,47 +244,47 @@ tested value is the last of it and, for substitutions, NEW is the first."
   (nsubstitute-if (new predicate) nil nil)
   (nsubstitute-if-not (new predicate) nil nil))
 
-(defmethod sequence:subseq ((it iterator) start &optional end)
+(defmethod sequence:subseq ((it seq) start &optional end)
   (window it start end))
 
 ;;; Collecting operations
 
 (macrolet ((def-sort (name)
              `(defmethod ,(intern (string name) '#:sb-sequence)
-                  ((it iterator) predicate &key key)
-                (iter (,(intern (string name) :cl) (vector-of it) predicate :key key))))
+                  ((it seq) predicate &key key)
+                (seq (,(intern (string name) :cl) (vector-of it) predicate :key key))))
            (def-reverse (name)
              `(defmethod ,(intern (string name) '#:sb-sequence)
-                  ((it iterator))
-                (iter (cl:nreverse (vector-of it))))))
+                  ((it seq))
+                (seq (cl:nreverse (vector-of it))))))
   (def-sort sort) (def-sort stable-sort)
   (def-reverse reverse) (def-reverse nreverse))
 
-(defmethod sequence:copy-seq ((it iterator))
+(defmethod sequence:copy-seq ((it seq))
   "A re-iterable snapshot: the elements are computed once, into a vector."
-  (iter (vector-of it)))
+  (seq (vector-of it)))
 
-(defmethod sequence:make-sequence-like ((it iterator) length &key (initial-element nil)
+(defmethod sequence:make-sequence-like ((it seq) length &key (initial-element nil)
                                                                   (initial-contents nil icp))
-  (iter (if icp
+  (seq (if icp
             (cl:coerce initial-contents 'simple-vector)
             (make-array length :initial-element initial-element))))
 
-;;; Lazy constructors: cl:map, cl:concatenate and cl:merge with result type ITERATOR
+;;; Lazy constructors: cl:map, cl:concatenate and cl:merge with result type SEQ
 
-(defmethod sequence:map ((proto iterator) function sequence &rest sequences)
+(defmethod sequence:map ((proto seq) function sequence &rest sequences)
   (apply #'fmap function sequence sequences))
 
-(defmethod sequence:concatenate ((proto iterator) &rest sequences)
+(defmethod sequence:concatenate ((proto seq) &rest sequences)
   (apply #'chain sequences))
 
-(defmethod sequence:merge ((proto iterator) sequence1 sequence2 predicate &key key)
-  (let ((a (iter sequence1)) (b (iter sequence2))
+(defmethod sequence:merge ((proto seq) sequence1 sequence2 predicate &key key)
+  (let ((a (seq sequence1)) (b (seq sequence2))
         (p (ensure-fn predicate))
         (key (%fn-or-nil key)))
     (declare (function p))
     (flet ((k (x) (if key (funcall (the function key) x) x)))
-      (make-iterator
+      (make-seq
        :sources (list a b)
        :next (lambda ()
                (let ((a (cursor a)) (b (cursor b)))
@@ -301,21 +301,21 @@ tested value is the last of it and, for substitutions, NEW is the first."
                       (multiple-value-bind (blo bhi) (size-hint b)
                         (values (+ alo blo) (and ahi bhi (+ ahi bhi))))))))))
 
-;;; Two-sequence operations: search buffers iterator arguments; mismatch is
+;;; Two-sequence operations: search buffers seq arguments; mismatch is
 ;;; lazy and lock-step unless :from-end needs the end.
 
 (defun buffered (x)
-  (if (iteratorp x) (vector-of x) x))
+  (if (seqp x) (vector-of x) x))
 
 (defun mismatch-core (s1 s2 from-end test test-not key start1 end1 start2 end2)
   (let ((start1 (or start1 0))
         (tests (test-keys test test-not key)))
     (if from-end
-        (let ((i (apply #'cl:mismatch (vector-of (iter s1) start1 end1)
-                        (vector-of (iter s2) start2 end2) :from-end t tests)))
+        (let ((i (apply #'cl:mismatch (vector-of (seq s1) start1 end1)
+                        (vector-of (seq s2) start2 end2) :from-end t tests)))
           (and i (+ i start1)))
-        (let ((a (open-next (window (iter s1) start1 end1)))
-              (b (open-next (window (iter s2) start2 end2)))
+        (let ((a (open-next (window (seq s1) start1 end1)))
+              (b (open-next (window (seq s2) start2 end2)))
               (test (item-test test test-not))
               (key (%fn-or-nil key))
               (i 0))
@@ -338,12 +338,12 @@ tested value is the last of it and, for substitutions, NEW is the first."
                                                                test test-not key)
                   (mismatch-core sequence1 sequence2 from-end test test-not key
                                  start1 end1 start2 end2)))))
-  (def (sequence1 iterator) (sequence2 sequence))
-  (def (sequence1 sequence) (sequence2 iterator))
-  (def (sequence1 iterator) (sequence2 iterator)))
+  (def (sequence1 seq) (sequence2 sequence))
+  (def (sequence1 sequence) (sequence2 seq))
+  (def (sequence1 seq) (sequence2 seq)))
 
 (macrolet ((def (name)
              `(defmethod ,(intern (string name) '#:sb-sequence)
-                  ((it iterator) &rest keys &key &allow-other-keys)
-                (iter (apply #'cl:remove-duplicates (vector-of it) keys)))))
+                  ((it seq) &rest keys &key &allow-other-keys)
+                (seq (apply #'cl:remove-duplicates (vector-of it) keys)))))
   (def remove-duplicates) (def delete-duplicates))

@@ -1,5 +1,5 @@
 ;;;; Consumers: terminal operations.  Each runs one traversal of its argument's
-;;;; iterator through the FOLD path (internal iteration), stopping early with a
+;;;; seq through the FOLD path (internal iteration), stopping early with a
 ;;;; non-local exit where it can.  Given a CURSOR, a consumer continues from the
 ;;;; cursor's position and leaves it just after the last element consumed.
 ;;;; See docs/PLAN.md.
@@ -8,14 +8,14 @@
 
 (defun fold (f init it)
   "Left fold: (F acc x) for each element of IT, starting from INIT.  Returns the final accumulator."
-  (let ((f (ensure-fn f)) (acc init) (src (iter it)))
+  (let ((f (ensure-fn f)) (acc init) (src (seq it)))
     (declare (function f))
     (%do-fold (x src) (setf acc (funcall f acc x)))
     acc))
 
 (defun for-each (f it)
   "Call F on every element of IT for effect.  Returns NIL."
-  (let ((f (ensure-fn f)) (src (iter it)))
+  (let ((f (ensure-fn f)) (src (seq it)))
     (declare (function f))
     (%do-fold (x src) (funcall f x))
     nil))
@@ -41,7 +41,7 @@ VECTOR or SIMPLE-VECTOR (a simple-vector), STRING, HASH-TABLE (elements must be
 conses (key . value); the table is EQL, or pass (hash-table :test equal ...) to
 give MAKE-HASH-TABLE arguments), or any other sequence type specifier (via
 COERCE).  Vectors are preallocated when the size hint is exact."
-  (let ((src (iter it)))
+  (let ((src (seq it)))
     (cond ((eq type 'list)
            (let ((acc '()))
              (%do-fold (x src) (push x acc))
@@ -61,13 +61,13 @@ COERCE).  Vectors are preallocated when the size hint is exact."
 
 (defun sum (it)
   "Sum of the elements of IT; 0 when empty."
-  (let ((acc 0) (src (iter it)))
+  (let ((acc 0) (src (seq it)))
     (%generic (%do-fold (x src) (setf acc (+ acc (the number x)))))
     acc))
 
 (defun product (it)
   "Product of the elements of IT; 1 when empty."
-  (let ((acc 1) (src (iter it)))
+  (let ((acc 1) (src (seq it)))
     (%generic (%do-fold (x src) (setf acc (* acc (the number x)))))
     acc))
 
@@ -75,7 +75,7 @@ COERCE).  Vectors are preallocated when the size hint is exact."
   "Number of elements of IT, counted by one traversal (a cursor counts what is
 left and is consumed).  Unlike CL:LENGTH, works on any iterable and never uses
 the size hint."
-  (let ((c 0) (src (iter it)))
+  (let ((c 0) (src (seq it)))
     (declare (fixnum c))
     (%do-fold (x src) (declare (ignore x)) (incf c))
     c))
@@ -98,7 +98,7 @@ the size hint."
 index) for SEQ and return END as a fixnum (most-positive-fixnum when NIL).
 Vectors are always checked against their length; lists only when STRICT (when
 not, the scan itself signals if the list ends before the indices are reached,
-as CL:FIND does); iterators are never checked against a length."
+as CL:FIND does); seqs are never checked against a length."
   (declare (fixnum start))
   (let ((e (and end (%count-arg end 0 nil))))
     (when (and e (< e start)) (%bounds-error seq start end))
@@ -129,7 +129,7 @@ without a bounding-indices error (0 for everything else)."
 (defun %scan (seq start end from-end strict fn)
   "Call (FN x index) on the elements of SEQ with START <= index < END, in order,
 until FN returns true.  With FROM-END, lists and vectors are scanned backwards
-and the return value of FN is the same; the caller must handle iterators, which
+and the return value of FN is the same; the caller must handle seqs, which
 are always scanned forwards (see %REVERSE-SCAN-P)."
   (declare (function fn))
   (let* ((s (%count-arg start 0 nil))
@@ -147,7 +147,7 @@ are always scanned forwards (see %REVERSE-SCAN-P)."
        (when (and lazy (> s 0) (not (%list-reaches-p s seq)))
          (%bounds-error seq start end)))
       (t
-       (let ((src (iter seq)) (i 0))
+       (let ((src (seq seq)) (i 0))
          (declare (fixnum i))
          (block scan
            (%do-fold (x src)
@@ -201,7 +201,7 @@ BOTH is true when :TEST and :TEST-NOT were both supplied."
           (let ((i 0))
             (declare (fixnum i))
             (block scan
-              (%do-fold (x (iter seq))
+              (%do-fold (x (seq seq))
                 (when (funcall match x) (setq res x idx i found t) (return-from scan))
                 (incf i))))
           (%scan seq start end from-end nil #'visit)))
@@ -217,15 +217,15 @@ BOTH is true when :TEST and :TEST-NOT were both supplied."
              nil))
       (declare (dynamic-extent #'visit))
       (if (and (eql start 0) (null end) (null key))
-          (%do-fold (x (iter seq)) (when (funcall match x) (incf n)))
+          (%do-fold (x (seq seq)) (when (funcall match x) (incf n)))
           (%scan seq start end nil t #'visit)))
     n))
 
 (defun find (item seq &key key (test nil test-p) (test-not nil test-not-p)
             (start 0) end from-end)
   "Like CL:FIND, but SEQ may be any iterable.  Returns (values element found-p),
-so a found NIL can be told from a miss.  With :FROM-END on an iterator the whole
-iterator is scanned and the last match kept."
+so a found NIL can be told from a miss.  With :FROM-END on a seq the whole
+seq is scanned and the last match kept."
   (multiple-value-bind (x found)
       (%find-core (%item-matcher item test test-not (and test-p test-not-p)) key seq start end from-end)
     (values x found)))
@@ -275,13 +275,13 @@ the start of SEQ, not to :START."
 (defun reduce (f seq &key key from-end (start 0) end (initial-value nil iv-p))
   "Like CL:REDUCE, but SEQ may be any iterable.  :KEY is applied to the elements
 \(not to :INITIAL-VALUE).  An empty range without :INITIAL-VALUE returns (F).
-:FROM-END on an iterator (or other non-list, non-vector iterable) first collects
+:FROM-END on a seq (or other non-list, non-vector iterable) first collects
 the range into a vector, which takes O(n) memory."
   (let* ((f (ensure-fn f))
          (key (and key (ensure-fn key)))
          (s (%count-arg start 0 nil))
          (e (%window-end seq s end t))
-         (src (iter seq)))
+         (src (seq seq)))
     (declare (function f) (fixnum s e))
     (when (or (> s 0) (< e most-positive-fixnum))
       (setq src (take (- e s) (skip s src))))
@@ -306,14 +306,14 @@ the range into a vector, which takes O(n) memory."
 
 (defun map (result-type f seq &rest seqs)
   "Like CL:MAP, but the sequences may be any iterables.  RESULT-TYPE NIL calls F
-for effect and returns NIL; SEQ:ITERATOR returns a lazy iterator (see FMAP);
+for effect and returns NIL; SEQ:SEQ returns a lazy seq (see FMAP);
 any other type is built eagerly by COLLECT (LIST, VECTOR, SIMPLE-VECTOR, STRING or
 a sequence type specifier).  Stops at the shortest input."
   (declare (notinline for-each collect))
   (cond ((null result-type)
          (for-each #'identity (apply #'fmap f seq seqs))
          nil)
-        ((eq result-type 'iterator) (apply #'fmap f seq seqs))
+        ((eq result-type 'seq) (apply #'fmap f seq seqs))
         (t (collect (apply #'fmap f seq seqs) result-type))))
 ;;; SOME/EVERY/NOTANY/NOTEVERY: one iterable is walked directly; several are
 ;;; zipped by FMAP (stopping at the shortest) and the results tested.
@@ -322,7 +322,7 @@ a sequence type specifier).  Stops at the shortest input."
 result of PREDICATE on lock-step elements, or NIL.  Stops at the first hit."
   (if seqs
       (some #'identity (apply #'fmap predicate seq seqs))
-      (let ((p (ensure-fn predicate)) (src (iter seq)))
+      (let ((p (ensure-fn predicate)) (src (seq seq)))
         (declare (function p))
         (block some
           (%do-fold (x src) (let ((v (funcall p x))) (when v (return-from some v))))
@@ -333,7 +333,7 @@ result of PREDICATE on lock-step elements, or NIL.  Stops at the first hit."
 returns NIL on some lock-step elements.  Stops at the first failure."
   (if seqs
       (every #'identity (apply #'fmap predicate seq seqs))
-      (let ((p (ensure-fn predicate)) (src (iter seq)))
+      (let ((p (ensure-fn predicate)) (src (seq seq)))
         (declare (function p))
         (block every
           (%do-fold (x src) (unless (funcall p x) (return-from every nil)))
@@ -351,7 +351,7 @@ returns NIL on some lock-step elements.  Stops at the first failure."
   "The element of IT whose KEY (NIL for the element itself) is best by the
 numeric comparison BETTER; the first wins ties.  Returns (values x ok)."
   (declare (function better))
-  (let ((key (and key (ensure-fn key))) (src (iter it))
+  (let ((key (and key (ensure-fn key))) (src (seq it))
         (best nil) (best-key nil) (found nil))
     (%do-fold (x src)
       (let ((kx (if key (funcall (the function key) x) x)))
@@ -371,14 +371,14 @@ returns (values x ok), ok being NIL for an empty IT."
 
 (defun last-elt (it)
   "The last element of IT: (values x t), or (values nil nil) when empty."
-  (let ((src (iter it)) (last nil) (found nil))
+  (let ((src (seq it)) (last nil) (found nil))
     (%do-fold (x src) (setf last x found t))
     (if found (values last t) (values nil nil))))
 
 (defun nth (n it)
   "The element of IT at zero-based index N: (values x t), or (values nil nil)
 when IT is shorter.  Takes at most N+1 elements."
-  (let ((src (iter it)) (i (%count-arg n 0 nil)))
+  (let ((src (seq it)) (i (%count-arg n 0 nil)))
     (declare (fixnum i))
     (block nth
       (%do-fold (x src)
@@ -388,7 +388,7 @@ when IT is shorter.  Takes at most N+1 elements."
 
 (defun partition (pred it)
   "Split IT by PRED: (values matching-list other-list), each in original order."
-  (let ((p (ensure-fn pred)) (src (iter it)) (yes '()) (no '()))
+  (let ((p (ensure-fn pred)) (src (seq it)) (yes '()) (no '()))
     (declare (function p))
     (%do-fold (x src) (if (funcall p x) (push x yes) (push x no)))
     (values (nreverse yes) (nreverse no))))

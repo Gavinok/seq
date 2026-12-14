@@ -11,12 +11,12 @@
   (multiple-value-list (it:size-hint x)))
 
 (defun fold-list (x)
-  "One traversal of (ITER X) through its FOLD path."
-  (let ((acc '())) (it::%do-fold (e (it:iter x)) (push e acc)) (nreverse acc)))
+  "One traversal of (SEQ X) through its FOLD path."
+  (let ((acc '())) (it::%do-fold (e (it:seq x)) (push e acc)) (nreverse acc)))
 
 (defun next-list (x)
-  "One traversal of (ITER X) through its NEXT path."
-  (let ((nx (it:open-next (it:iter x))))
+  "One traversal of (SEQ X) through its NEXT path."
+  (let ((nx (it:open-next (it:seq x))))
     (loop for (e ok) = (multiple-value-list (funcall nx)) while ok collect e)))
 
 (defun take-list (n x)
@@ -42,7 +42,7 @@
 (defun check-iterable (make expected &key single-pass)
   "MAKE is a thunk returning a fresh iterable that yields the finite list EXPECTED.
 SINGLE-PASS true means it may be traversed only once."
-  (flet ((fresh () (it:iter (funcall make))))
+  (flet ((fresh () (it:seq (funcall make))))
     ;; Both paths, collect, and re-traversal (or its refusal).
     (dolist (path (list #'fold-list #'next-list #'it:collect))
       (let ((x (fresh)))
@@ -60,7 +60,7 @@ SINGLE-PASS true means it may be traversed only once."
     (when (>= (length expected) 3)
       (let* ((c (it:cursor (fresh))) (got '()))
         (block stop
-          (it::%do-fold (e (it:iter c)) (push e got) (when (= (length got) 2) (return-from stop))))
+          (it::%do-fold (e (it:seq c)) (push e got) (when (= (length got) 2) (return-from stop))))
         (is (equal (subseq expected 0 2) (reverse got)))
         (is (equal (list (third expected) t) (multiple-value-list (it:peek c))))
         (is (equal (list (third expected) t) (multiple-value-list (it:next c))))
@@ -75,7 +75,7 @@ SINGLE-PASS true means it may be traversed only once."
 (defun check-prefix (make expected)
   "For possibly infinite iterables: every traversal of a fresh (FUNCALL MAKE)
 starts with the list EXPECTED, on both paths, and traversals are independent."
-  (let ((x (it:iter (funcall make))))
+  (let ((x (it:seq (funcall make))))
     (is (equal expected (take-list (length expected) x)))
     (is (equal expected (take-list (length expected) x)))
     (let ((got '()))
@@ -102,14 +102,14 @@ Useful to prove laziness: (counting (n) (it:take 2 (it:fmap (lambda (x) (funcall
   `(signals ,condition (opaque ,form)))
 
 (defun sp (list)
-  "A fresh single-pass iterator over LIST."
+  "A fresh single-pass seq over LIST."
   (let ((l list))
     (it:from-fn (lambda () (if l (values (pop l) t) (values nil nil))))))
 
 (defun sp-range (n)
-  "A fresh single-pass iterator 0, 1, ... N-1."
+  "A fresh single-pass seq 0, 1, ... N-1."
   (sp (loop for i below n collect i)))
 
 (defun sp-nat ()
-  "A fresh infinite single-pass iterator 0, 1, 2, ..."
+  "A fresh infinite single-pass seq 0, 1, 2, ..."
   (let ((i -1)) (it:from-fn (lambda () (values (incf i) t)))))

@@ -1,4 +1,4 @@
-;;;; Comparison of everything: seq fused / seq dynamic / cl: on iterators / hand loops /
+;;;; Comparison of everything: seq fused / seq dynamic / cl: on seqs / hand loops /
 ;;;; CL SERIES / user-defined extensible sequences.   ./bench.ros compare [N]
 ;;;; Needs lib-bench.lisp loaded first (it supplies the hand loops and fused pipelines).
 ;;;;
@@ -8,7 +8,7 @@
 ;;;;   extensible (elt)                 user class, only LENGTH and ELT defined: SBCL's default,
 ;;;;                                    index-based iterator protocol
 ;;;;   extensible (iter)                user class with its own MAKE-SEQUENCE-ITERATOR
-;;;;   seq range / seq vector iterator  seq:iterator driven through sb-sequence
+;;;;   seq range / seq vector          seq:seq driven through sb-sequence
 ;;;; plus seq's own consumers: dynamic on the same sources, and fused on a literal chain.
 (defpackage #:seq-comparison-bench
   (:use #:cl #:series)
@@ -115,9 +115,9 @@
          (let ((c 0)) (declare (fixnum c))
            (loop for x across v when (funcall ,pred-lambda x) do (incf c)) c))
        (defun ,(sym "FUSED-COUNT-~a") (v) (declare (type ,type v))
-         (it:count-if ,pred-lambda (it:iter v)))
+         (it:count-if ,pred-lambda (it:seq v)))
        (defun ,(sym "DYN-COUNT-~a") (v) (declare (type ,type v))
-         (locally (declare (notinline it:count-if it:iter)) (it:count-if ,pred-lambda (it:iter v))))
+         (locally (declare (notinline it:count-if it:seq)) (it:count-if ,pred-lambda (it:seq v))))
        (defun ,(sym "CL-COUNT-~a") (v) (declare (type ,type v))
          (cl:count-if ,pred-lambda v))
        ,@(when sum-type
@@ -125,9 +125,9 @@
                (let ((acc ,(coerce 0 sum-type))) (declare (type ,sum-type acc))
                  (loop for x across v do (incf acc x)) acc))
              (defun ,(sym "FUSED-SUM-~a") (v) (declare (type ,type v))
-               (it:sum (it:iter v)))
+               (it:sum (it:seq v)))
              (defun ,(sym "DYN-SUM-~a") (v) (declare (type ,type v))
-               (locally (declare (notinline it:sum it:iter)) (it:sum (it:iter v))))
+               (locally (declare (notinline it:sum it:seq)) (it:sum (it:seq v))))
              (defun ,(sym "CL-SUM-~a") (v) (declare (type ,type v))
                (cl:reduce #'+ v :initial-value ,(coerce 0 sum-type))))))))
 
@@ -179,7 +179,7 @@
       (row "hand loop" l::hand-w1 l::hand-w2 l::hand-w3 l::hand-w4 l::hand-w5)
       (row "seq fused" l::fused-w1 l::fused-w2 l::fused-w3 l::fused-w4 l::fused-w5)
       (row "seq dynamic" l::dyn-w1 l::dyn-w2 l::dyn-w3 l::dyn-w4 l::dyn-w5)
-      (row "cl: on iterators" l::cl-w1 l::cl-w2 l::cl-w3 l::cl-w4 l::cl-w5)
+      (row "cl: on seqs" l::cl-w1 l::cl-w2 l::cl-w3 l::cl-w4 l::cl-w5)
       (row "series" s-w1 s-w2 s-w3 s-w4 s-w5))
     (format t "~&~%Part 1 summary (baseline: hand loop)~%")
     (h::print-matrix)
@@ -192,8 +192,8 @@
                   (cons "cl: list"               lst)
                   (cons "cl: extensible (elt)"   (make-instance 'ext-elt :data v))
                   (cons "cl: extensible (iter)"  (make-instance 'ext-iter :data v))
-                  (cons "cl: seq range iterator" (it:range 0 n))
-                  (cons "cl: seq vector iterator" (it:iter v))))
+                  (cons "cl: seq range" (it:range 0 n))
+                  (cons "cl: seq vector" (it:seq v))))
           (workloads (cl-workloads n)))
       (dolist (w workloads)
         (destructuring-bind (wname fn expected) w
@@ -233,15 +233,15 @@
                       (lambda () (and (loop for x fixnum across (vec) always (>= x 0)) 1)) 1))
       ;; fused, literal chains over the vector
       (h::run-bench "reduce" "seq: fused literal, vector"
-                    (lambda () (it:fold #'fx+ 0 (it:iter (the simple-vector v)))) (/ (* n (1- n)) 2))
+                    (lambda () (it:fold #'fx+ 0 (it:seq (the simple-vector v)))) (/ (* n (1- n)) 2))
       (h::run-bench "find-if" "seq: fused literal, vector"
-                    (lambda () (it:find-if (fn1 x (>= x (- n 3))) (it:iter (the simple-vector v)))) (- n 3))
+                    (lambda () (it:find-if (fn1 x (>= x (- n 3))) (it:seq (the simple-vector v)))) (- n 3))
       (h::run-bench "count-if" "seq: fused literal, vector"
-                    (lambda () (it:count-if #'even-p (it:iter (the simple-vector v)))) (ceiling n 2))
+                    (lambda () (it:count-if #'even-p (it:seq (the simple-vector v)))) (ceiling n 2))
       (h::run-bench "position-if" "seq: fused literal, vector"
-                    (lambda () (it:position-if (fn1 x (>= x (- n 3))) (it:iter (the simple-vector v)))) (- n 3))
+                    (lambda () (it:position-if (fn1 x (>= x (- n 3))) (it:seq (the simple-vector v)))) (- n 3))
       (h::run-bench "every" "seq: fused literal, vector"
-                    (lambda () (and (it:every (fn1 x (>= x 0)) (it:iter (the simple-vector v))) 1)) 1)
+                    (lambda () (and (it:every (fn1 x (>= x 0)) (it:seq (the simple-vector v))) 1)) 1)
       ;; fused, literal chains over a range (a counted loop with no memory traffic)
       (h::run-bench "reduce" "seq: fused literal, range" (lambda () (it:fold #'fx+ 0 (it:range 0 n))) (/ (* n (1- n)) 2))
       (h::run-bench "find-if" "seq: fused literal, range" (lambda () (it:find-if (fn1 x (>= x (- n 3))) (it:range 0 n))) (- n 3))

@@ -125,7 +125,7 @@
     (is (exhausted-p c))))
 
 (test consumers-are-re-iterable
-  ;; every consumer on a re-iterable iterator gives the same answer twice
+  ;; every consumer on a re-iterable seq gives the same answer twice
   (let ((it (it:fmap #'1+ (it:range 6)))
         (calls (list (lambda (x) (it:fold #'+ 0 x))
                      (lambda (x) (it:reduce #'+ x))
@@ -191,9 +191,9 @@
   ;; a nil element is still the first element
   (is (eq 'x (it:reduce (lambda (a b) (declare (ignore a)) b) (list nil 'x))))
   (is (null (it:reduce (lambda (&rest args) (declare (ignore args)) :called) (list nil))))
-  ;; a one-element iterator never calls F
+  ;; a one-element seq never calls F
   (is (eql 5 (it:reduce (lambda (&optional a b) (declare (ignore a b)) (error "no")) (it:once 5))))
-  ;; with an initial value an empty iterator returns it, F untouched
+  ;; with an initial value an empty seq returns it, F untouched
   (is (eql 9 (it:reduce (lambda (&optional a b) (declare (ignore a b)) (error "no")) (it:empty) :initial-value 9)))
   ;; continuing from a cursor
   (let ((c (it:cursor (it:range 5))))

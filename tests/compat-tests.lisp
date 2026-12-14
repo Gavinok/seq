@@ -6,8 +6,8 @@
 ;;; vectors and strings: same primary value, and an error exactly when CL signals
 ;;; one.  Each case is compiled three ways: fused (the sequence is a variable),
 ;;; with the consumer NOTINLINE (the function), and with the sequence a literal
-;;; chain (ITER XS).  The chain form has no length to check bounds against, so it
-;;; is only compared when CL does not signal.  The same calls on (ITER list)
+;;; chain (SEQ XS).  The chain form has no length to check bounds against, so it
+;;; is only compared when CL does not signal.  The same calls on (SEQ list)
 ;;; must give CL's primary value whenever CL does not signal.
 
 (defparameter *samples*
@@ -45,13 +45,13 @@
           (push (list form kind data :cl r1 :seq r2) *compat-bad*))))))
 
 (defun compat-run-iter (form cl-fn it-fn &key (kinds '(:list :vector :string :fill-pointer)))
-  "Like COMPAT-RUN, but IT-FN gets an iterator over the sample, and the cases in
+  "Like COMPAT-RUN, but IT-FN gets a seq over the sample, and the cases in
 which CL signals are skipped."
   (dolist (data *samples*)
     (dolist (kind kinds)
       (let ((r1 (outcome cl-fn (make-sample kind data))))
         (unless (member r1 '(:error :undefined))
-          (let ((r2 (outcome it-fn (it:iter (make-sample kind data)))))
+          (let ((r2 (outcome it-fn (it:seq (make-sample kind data)))))
             (unless (same-outcome r1 r2) (push (list form :iter kind data :cl r1 :seq r2) *compat-bad*))))))))
 
 (defun cl-twin (form)
@@ -70,7 +70,7 @@ which CL signals are skipped."
      ,@(when iter
          `((compat-run-iter ',form (lambda (xs) ,(cl-twin form)) (lambda (xs) ,form))
            (compat-run-iter ',form (lambda (xs) ,(cl-twin form))
-                            (lambda (xs) ,(subst '(it:iter xs) 'xs form)))))))
+                            (lambda (xs) ,(subst '(it:seq xs) 'xs form)))))))
 
 (defmacro compat-grid (head args &rest keyword-values)
   "Run COMPAT on (HEAD ,@ARGS xs ,@keywords) for the product of the KEYWORD-VALUES,
@@ -211,7 +211,7 @@ a list of (keyword value...) where :absent leaves the keyword out."
   (dolist (data *samples*)
     (dotimes (n 8)
       (is (equal (nth n data) (it:nth n data)))
-      (is (equal (nth n data) (it:nth n (it:iter data)))))
+      (is (equal (nth n data) (it:nth n (it:seq data)))))
     (is (equal (nth 1 data) (it:nth 1 (coerce data 'simple-vector))))))
 
 (test both-tests-always-signal
@@ -260,17 +260,17 @@ a list of (keyword value...) where :absent leaves the keyword out."
   (is (eql 3 (it:position 3 (it:range) :start 2)))   ; relative to the start, as in CL
   (is (eql 12 (it:find-if (lambda (x) (> x 11)) (it:range) :start 5)))
   (is (eql 12 (it:position-if (lambda (x) (> x 11)) (it:range) :start 5)))
-  ;; :from-end on an iterator scans everything and keeps the last match
+  ;; :from-end on a seq scans everything and keeps the last match
   (is (eql 6 (it:position-if #'evenp (it:take 8 (it:range)) :from-end t)))
-  (is (eql 5 (it:position 3 (it:iter '(3 3 0 0 0 3 0)) :from-end t :end 6)))
-  ;; a cursor is left just after the match; an iterator is unchanged
+  (is (eql 5 (it:position 3 (it:seq '(3 3 0 0 0 3 0)) :from-end t :end 6)))
+  ;; a cursor is left just after the match; a seq is unchanged
   (let ((c (it:cursor (it:range 10))))
     (is (eql 4 (it:find 4 c)))
     (is (eql 5 (it:next c))))
   (let ((it (it:range 10)))
     (is (eql 4 (it:find 4 it)))
     (is (eql 0 (it:find-if #'evenp it))))
-  ;; bounds beyond the end of an iterator just stop
+  ;; bounds beyond the end of a seq just stop
   (is (equal '(nil nil) (multiple-value-list (it:find 99 (it:take 3 (it:range)) :end 50))))
   (is (eql 3 (it:count-if #'evenp (it:range 10) :start 2 :end 8)))
   (is (eql 4 (it:count 2 '(2 2 2 2 1) :from-end t)))
@@ -283,10 +283,10 @@ a list of (keyword value...) where :absent leaves the keyword out."
   (is (eql 45 (it:reduce #'+ (it:range 10))))
   (is (eql 23 (it:reduce #'+ (it:range 10) :start 3 :end 7 :initial-value 5)))
   (is (equal '(1 (2 (3 0))) (it:reduce #'list (it:range 1 4) :from-end t :initial-value 0)))
-  (is (equal '(1 (2 3)) (it:reduce #'list (it:iter '(1 2 3)) :from-end t)))
-  (is (eql 3 (it:reduce #'+ (it:iter '(1 2 3)) :key #'1+ :start 1 :end 2)))
+  (is (equal '(1 (2 3)) (it:reduce #'list (it:seq '(1 2 3)) :from-end t)))
+  (is (eql 3 (it:reduce #'+ (it:seq '(1 2 3)) :key #'1+ :start 1 :end 2)))
   (is (eql 9 (it:reduce (opaque #'max) (it:range) :end 10 :key (lambda (x) (- 9 (abs (- x 3)))))))
-  (is (eql 4 (it:reduce #'+ (it:iter '(1 1 1 1)) :initial-value 0)))
+  (is (eql 4 (it:reduce #'+ (it:seq '(1 1 1 1)) :initial-value 0)))
   (let ((c (it:cursor (it:range 10))))
     (is (eql 6 (it:reduce #'+ c :end 4)))
     (is (eql 4 (it:next c))))
@@ -295,16 +295,16 @@ a list of (keyword value...) where :absent leaves the keyword out."
     (is (eql 45 (it:reduce #'+ it)))))
 
 (test map-result-types
-  (is (typep (it:map 'it:iterator #'1+ (it:range)) 'it:iterator))
-  (is (equal '(1 2 3) (it:collect (it:take 3 (it:map 'it:iterator #'1+ (it:range))))))
-  (is (equal '(11 23) (it:collect (it:map 'it:iterator #'+ '(1 2 3) (it:range 10) '(10 20)))))
+  (is (typep (it:map 'it:seq #'1+ (it:range)) 'it:seq))
+  (is (equal '(1 2 3) (it:collect (it:take 3 (it:map 'it:seq #'1+ (it:range))))))
+  (is (equal '(11 23) (it:collect (it:map 'it:seq #'+ '(1 2 3) (it:range 10) '(10 20)))))
   (is (equal '(2 3 4) (it:map 'list #'1+ (it:range 1 4))))
-  (is (equalp #(2 3 4) (it:map 'vector #'1+ (it:iter '(1 2 3)))))
-  (is (equal "ABC" (it:map 'string #'char-upcase (it:iter "abc"))))
+  (is (equalp #(2 3 4) (it:map 'vector #'1+ (it:seq '(1 2 3)))))
+  (is (equal "ABC" (it:map 'string #'char-upcase (it:seq "abc"))))
   (is (null (it:map nil #'identity '(1 2))))
   (let ((seen '()))
     (is (null (it:map nil (lambda (x y) (push (+ x y) seen)) '(1 2 3) (it:range 10))))
     (is (equal '(5 3 1) seen)))
   ;; a non-literal result type works too
   (let ((ty 'list)) (is (equal '(1 2) (it:map ty #'identity '(1 2)))))
-  (let ((ty 'it:iterator)) (is (typep (it:map ty #'identity '(1 2)) 'it:iterator))))
+  (let ((ty 'it:seq)) (is (typep (it:map ty #'identity '(1 2)) 'it:seq))))

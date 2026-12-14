@@ -1,15 +1,15 @@
-;;;; Adapters: lazy transformations of iterators.  See docs/PLAN.md.
+;;;; Adapters: lazy transformations of seqs.  See docs/PLAN.md.
 ;;;;
-;;;; Every adapter takes its iterable last, calls ITER on it once (at
-;;;; construction), and returns a new re-iterable ITERATOR.  One-source adapters
+;;;; Every adapter takes its iterable last, calls SEQ on it once (at
+;;;; construction), and returns a new re-iterable SEQ.  One-source adapters
 ;;;; describe what happens to each element and %ADAPTER builds both sides:
 ;;;;
 ;;;;   (defun filter (pred it)
-;;;;     (let ((p (ensure-fn pred)) (src (iter it)))   ; parameters: captured once
+;;;;     (let ((p (ensure-fn pred)) (src (seq it)))   ; parameters: captured once
 ;;;;       (%adapter (x src :size-hint (upper-hint src))
 ;;;;         (when (funcall p x) (emit x)))))
 ;;;;
-;;;; The others call MAKE-ITERATOR directly (see the header of iterator.lisp for
+;;;; The others call make-seq directly (see the header of seq.lisp for
 ;;;; the protocol), following these rules, which %ADAPTER also obeys:
 ;;;;  * An opener opens each source exactly once, and only one side of it (never
 ;;;;    both OPEN-NEXT and OPEN-FOLD of the same source: that would be two
@@ -59,7 +59,7 @@
 
 (defmacro %adapter ((x src &key state declare while flush (size-hint `(pass-hint ,src)))
                     &body step)
-  "Build a one-source adapter over the iterator SRC from a per-element STEP.
+  "Build a one-source adapter over the seq SRC from a per-element STEP.
 Both the :NEXT (pull) and :FOLD (push) sides are generated from it.
 
 STEP runs with X bound to each element of SRC.  It may call (EMIT v) at most
@@ -76,7 +76,7 @@ SIZE-HINT  the :SIZE-HINT function (default: SRC's own)."
                   (walk step)))
          (done (and (or stops flush) (gensym "DONE")))
          (nx (gensym "NX")) (fd (gensym "FD")) (k (gensym "K")) (ok (gensym "OK")))
-    `(make-iterator
+    `(make-seq
       :sources (list ,src)
       :next (lambda ()
               (%with-next (,nx ,src)
@@ -116,14 +116,14 @@ SIZE-HINT  the :SIZE-HINT function (default: SRC's own)."
 (defun fmap (f it &rest its)
   "Lazily apply F to each element of IT; with several iterables, to the
 lock-step elements of all of them, stopping at the shortest.  Returns an
-iterator; (MAP 'SEQ:ITERATOR F IT ...) is the same thing."
+seq; (MAP 'SEQ:SEQ F IT ...) is the same thing."
   (let ((f (ensure-fn f)))
     (declare (function f))
     (if (null its)
-        (let ((src (iter it)))
+        (let ((src (seq it)))
           (%adapter (x src) (emit (funcall f x))))
-        (let ((srcs (cons (iter it) (cl:map 'list #'iter its))))
-          (make-iterator
+        (let ((srcs (cons (seq it) (cl:map 'list #'seq its))))
+          (make-seq
            :sources srcs
            :next (lambda ()
                    (let ((nxs (cl:map 'list #'open-next srcs)))
@@ -158,14 +158,14 @@ iterator; (MAP 'SEQ:ITERATOR F IT ...) is the same thing."
 
 (defun filter (pred it)
   "Lazily keep the elements of IT satisfying PRED."
-  (let ((p (ensure-fn pred)) (src (iter it)))
+  (let ((p (ensure-fn pred)) (src (seq it)))
     (declare (function p))
     (%adapter (x src :size-hint (upper-hint src))
       (when (funcall p x) (emit x)))))
 
 (defun filter-map (f it)
   "Lazily apply F to each element, keeping the non-nil results."
-  (let ((f (ensure-fn f)) (src (iter it)))
+  (let ((f (ensure-fn f)) (src (seq it)))
     (declare (function f))
     (%adapter (x src :size-hint (upper-hint src))
       (let ((y (funcall f x))) (when y (emit y))))))
@@ -173,7 +173,7 @@ iterator; (MAP 'SEQ:ITERATOR F IT ...) is the same thing."
 (defun take (n it)
   "The first N elements of IT.  Never pulls more than N elements from IT; the
 size hint is exact when that of IT is, or when IT is infinite."
-  (let ((src (iter it)) (k (%count-arg n 0 nil)))
+  (let ((src (seq it)) (k (%count-arg n 0 nil)))
     (%adapter (x src :state ((left k)) :declare ((fixnum left))
                      :while (> left 0)
                      :size-hint (%hint
@@ -184,14 +184,14 @@ size hint is exact when that of IT is, or when IT is infinite."
 
 (defun take-while (pred it)
   "Elements of IT up to, excluding, the first that fails PRED (which is consumed)."
-  (let ((p (ensure-fn pred)) (src (iter it)))
+  (let ((p (ensure-fn pred)) (src (seq it)))
     (declare (function p))
     (%adapter (x src :size-hint (upper-hint src))
       (if (funcall p x) (emit x) (stop)))))
 
 (defun skip (n it)
   "Drop the first N elements of IT (lazily, when a traversal starts pulling)."
-  (let ((src (iter it)) (k (%count-arg n 0 nil)))
+  (let ((src (seq it)) (k (%count-arg n 0 nil)))
     (%adapter (x src :state ((left k)) :declare ((fixnum left))
                      :size-hint (%hint
                                   (multiple-value-bind (lo hi) (size-hint src)
@@ -200,20 +200,20 @@ size hint is exact when that of IT is, or when IT is infinite."
 
 (defun enumerate (it)
   "Yield (index . element) conses, indices counting from 0."
-  (let ((src (iter it)))
+  (let ((src (seq it)))
     (%adapter (x src :state ((i 0)) :declare ((fixnum i)))
       (emit (cons (prog1 i (incf i)) x)))))
 
 (defun map-while (f it)
   "Apply F to each element, ending the iteration at the first nil result."
-  (let ((f (ensure-fn f)) (src (iter it)))
+  (let ((f (ensure-fn f)) (src (seq it)))
     (declare (function f))
     (%adapter (x src :size-hint (upper-hint src))
       (let ((y (funcall f x))) (if y (emit y) (stop))))))
 
 (defun skip-while (pred it)
   "Drop the leading elements of IT that satisfy PRED, then yield the rest."
-  (let ((p (ensure-fn pred)) (src (iter it)))
+  (let ((p (ensure-fn pred)) (src (seq it)))
     (declare (function p))
     (%adapter (x src :state ((skipping t)) :size-hint (upper-hint src))
       (cond ((not skipping) (emit x))
@@ -222,7 +222,7 @@ size hint is exact when that of IT is, or when IT is infinite."
 (defun step-by (n it)
   "The first element of IT, then every Nth element after it.  N must be a
 positive integer."
-  (let ((src (iter it)) (k (%count-arg n 1 nil)))
+  (let ((src (seq it)) (k (%count-arg n 1 nil)))
     (declare (fixnum k))
     (%adapter (x src :state ((c 0)) :declare ((fixnum c))
                      :size-hint (%hint
@@ -236,8 +236,8 @@ positive integer."
 (defun chain (&rest its)
   "Concatenate the iterables ITS lazily.  Each is opened when the traversal
 reaches it."
-  (let ((srcs (cl:map 'list #'iter its)))
-    (make-iterator
+  (let ((srcs (cl:map 'list #'seq its)))
+    (make-seq
      :sources srcs
      :next (lambda ()
              (let ((rest srcs) (nx nil))
@@ -264,8 +264,8 @@ reaches it."
 (defun zip (it &rest its)
   "Lazily yield lists of lock-step elements of IT and ITS, stopping at the
 shortest.  Sources after the first are not pulled once an earlier one ends."
-  (let ((srcs (cons (iter it) (cl:map 'list #'iter its))))
-    (make-iterator
+  (let ((srcs (cons (seq it) (cl:map 'list #'seq its))))
+    (make-seq
      :sources srcs
      :next (lambda ()
              (let ((nxs (cl:map 'list #'open-next srcs)))
@@ -280,9 +280,9 @@ shortest.  Sources after the first are not pulled once an earlier one ends."
 (defun flat-map (f it)
   "Apply F to each element of IT, which must return an iterable, and yield the
 elements of each result in turn."
-  (let ((f (ensure-fn f)) (src (iter it)))
+  (let ((f (ensure-fn f)) (src (seq it)))
     (declare (function f))
-    (make-iterator
+    (make-seq
      :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
@@ -294,12 +294,12 @@ elements of each result in turn."
                          (if ok (return (values x t)) (setf inner nil))))
                      (multiple-value-bind (x ok) (funcall nx)
                        (unless ok (return (values nil nil)))
-                       (setf inner (open-next (iter (funcall f x))))))))))
+                       (setf inner (open-next (seq (funcall f x))))))))))
      :fold (lambda ()
              (let ((fd (open-fold src)))
                (lambda (k) (declare (function k))
                  (%with-fold (x fd)
-                   (%do-fold (y (iter (funcall f x))) (funcall k y)))))))))
+                   (%do-fold (y (seq (funcall f x))) (funcall k y)))))))))
 
 (defun flatten (it)
   "The non-NIL leaves of a tree of conses, in order, like ALEXANDRIA:FLATTEN:
@@ -309,10 +309,10 @@ any other iterable is flattened lazily, element by element, so IT may be
 infinite.  To flatten one level of arbitrary iterables, use (FLAT-MAP #'IDENTITY IT)."
   (if (null it)
       (empty)
-      (%flatten (iter (if (listp it) (list it) it)))))
+      (%flatten (seq (if (listp it) (list it) it)))))
 
 (defun %flatten (src)
-  (make-iterator
+  (make-seq
    :sources (list src)
    :next (lambda ()
            (%with-next (nx src)
@@ -348,27 +348,27 @@ infinite.  To flatten one level of arbitrary iterables, use (FLAT-MAP #'IDENTITY
 
 (defun tap (f it)
   "Lazily call F on each element as it passes through, for side effects."
-  (let ((f (ensure-fn f)) (src (iter it)))
+  (let ((f (ensure-fn f)) (src (seq it)))
     (declare (function f))
     (%adapter (x src) (funcall f x) (emit x))))
 
 (defun scan (f init it)
   "Yield each successive accumulator (F acc x), starting from INIT (which
 itself is not yielded)."
-  (let ((f (ensure-fn f)) (src (iter it)))
+  (let ((f (ensure-fn f)) (src (seq it)))
     (declare (function f))
     (%adapter (x src :state ((acc init)))
       (emit (setf acc (funcall f acc x))))))
 
 ;;; Grouping adapters (CHUNKS, WINDOWS, SPLIT, SPLIT-IF) build each group as a
 ;;; fresh list and take a :TYPE for the group: LIST (the default, no conversion),
-;;; SEQ:ITERATOR, or any type COLLECT accepts.
+;;; SEQ:SEQ, or any type COLLECT accepts.
 
 (defun %grouper (type)
   "The conversion applied to each list group for the :TYPE argument TYPE: NIL
 for LIST, otherwise a function of the list."
   (cond ((eq type 'list) nil)
-        ((eq type 'iterator) #'iter)
+        ((eq type 'seq) #'seq)
         (t (lambda (g)
              ;; COLLECT is defined later, with its compiler macro in fusion.lisp.
              (declare (notinline collect))
@@ -380,9 +380,9 @@ for LIST, otherwise a function of the list."
 
 (defun chunks (n it &key (type 'list))
   "Groups of up to N consecutive elements of IT (the last may be shorter).  N must
-be a positive integer.  Each group is a list, or of TYPE: SEQ:ITERATOR or any
+be a positive integer.  Each group is a list, or of TYPE: SEQ:SEQ or any
 type COLLECT accepts."
-  (let ((src (iter it)) (k (%count-arg n 1 nil)) (wrap (%grouper type)))
+  (let ((src (seq it)) (k (%count-arg n 1 nil)) (wrap (%grouper type)))
     (declare (fixnum k))
     (%adapter (x src :state ((buf '()) (c 0)) :declare ((fixnum c))
                      :flush (when buf (emit (%group wrap (nreverse buf))))
@@ -397,11 +397,11 @@ type COLLECT accepts."
 
 (defun windows (n it &key (type 'list))
   "Overlapping groups of exactly N consecutive elements of IT.  Fewer than N
-elements give an empty iterator.  N must be a positive integer.  Each group is a
-list, or of TYPE: SEQ:ITERATOR or any type COLLECT accepts."
-  (let ((src (iter it)) (n (%count-arg n 1 nil)) (wrap (%grouper type)))
+elements give an empty seq.  N must be a positive integer.  Each group is a
+list, or of TYPE: SEQ:SEQ or any type COLLECT accepts."
+  (let ((src (seq it)) (n (%count-arg n 1 nil)) (wrap (%grouper type)))
     (declare (fixnum n))
-    (make-iterator
+    (make-seq
      :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
@@ -432,7 +432,7 @@ list, or of TYPE: SEQ:ITERATOR or any type COLLECT accepts."
 (defun %split (match it remove-empty type)
   "Groups of the elements of IT between elements satisfying MATCH."
   (declare (function match))
-  (let ((src (iter it)) (wrap (%grouper type)))
+  (let ((src (seq it)) (wrap (%grouper type)))
     (%adapter (x src :state ((buf '()))
                      :flush (unless (and remove-empty (null buf))
                               (emit (%group wrap (nreverse buf))))
@@ -452,7 +452,7 @@ list, or of TYPE: SEQ:ITERATOR or any type COLLECT accepts."
 matching ITEM under TEST / TEST-NOT and KEY, as for CL:FIND.  Delimiters are
 dropped.  Like SPLIT-SEQUENCE, empty groups are kept (\"a,,b\" gives three
 groups, \"\" gives one) unless REMOVE-EMPTY.  Each group is a list, or of TYPE:
-SEQ:ITERATOR or any type COLLECT accepts, e.g. STRING.  For SPLIT-SEQUENCE's
+SEQ:SEQ or any type COLLECT accepts, e.g. STRING.  For SPLIT-SEQUENCE's
 :START, :END and :COUNT, compose with SKIP and TAKE."
   (%split (%keyed (%item-matcher item test test-not (and test-p test-not-p)) key)
           it remove-empty type))
@@ -462,11 +462,11 @@ SEQ:ITERATOR or any type COLLECT accepts, e.g. STRING.  For SPLIT-SEQUENCE's
   (%split (%keyed (ensure-fn pred) key) it remove-empty type))
 
 (defun cycle (it)
-  "Repeat the elements of IT forever; an empty IT gives an empty iterator.  A
+  "Repeat the elements of IT forever; an empty IT gives an empty seq.  A
 re-iterable IT is reopened for each round.  A single-pass IT can only be read
 once, so its first pass is buffered and replayed."
-  (let ((src (iter it)))
-    (make-iterator
+  (let ((src (seq it)))
+    (make-seq
      :sources (list src)
      :next (lambda ()
              (if (eq (%pass src) :multi)
@@ -518,7 +518,7 @@ once, so its first pass is buffered and replayed."
 (defun dedup (it &key (test #'eql) key)
   "Drop consecutive duplicates: an element is dropped when TEST holds between
 its KEY and the KEY of the previously yielded element."
-  (let ((test (ensure-fn test)) (key (and key (ensure-fn key))) (src (iter it)))
+  (let ((test (ensure-fn test)) (key (and key (ensure-fn key))) (src (seq it)))
     (declare (function test))
     (%adapter (x src :state ((last nil) (has-last nil)) :size-hint (upper-hint src))
       (let ((kx (if key (funcall (the function key) x) x)))

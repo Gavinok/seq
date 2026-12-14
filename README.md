@@ -1,10 +1,10 @@
 # seq
 
-Lazy, Rust-style iterators for Common Lisp that compile into single loops and work as real `cl:sequence`s.
+Lazy sequences (seqs) for Common Lisp, in the spirit of Rust iterators and Clojure seqs, that compile into single loops and work as real `cl:sequence`s.
 
 - **Zero-allocation fusion:** literal chains like `(it:sum (it:fmap f (it:filter p (it:range n))))` compile into one `tagbody` loop (~1.2–1.4x a hand-written fixnum loop).
 - **Lazy & re-iterable:** infinite sources are safe; every traversal starts fresh from the beginning.
-- **Native CL interop (SBCL):** `seq:iterator` subclasses `cl:sequence`, so `cl:reduce`, `cl:remove-if`, `cl:map`, and `loop … being the elements of` work directly on iterators.
+- **Native CL interop (SBCL):** `seq:seq` subclasses `cl:sequence`, so `cl:reduce`, `cl:remove-if`, `cl:map`, and `loop … being the elements of` work directly on seqs.
 - **Portable, zero dependencies:** tested on SBCL, CCL, ECL, ABCL, and Clasp. (Non-SBCL Lisps use the `seq:` functions, which work on any iterable.)
 
 ```lisp
@@ -35,7 +35,7 @@ Load with ASDF or place in `~/common-lisp/` / `ql:*local-project-directories*` a
   (:local-nicknames (#:it #:seq)))
 ```
 
-Examples below assume `it:` as the nickname. Adapters take the iterable last, and every function accepts anything `it:iter` understands: lists, vectors, strings, hash tables, streams (`lines`/`chars`), sequences, and iterators.
+Examples below assume `it:` as the nickname. Adapters take the iterable last, and every function accepts anything `it:seq` understands: lists, vectors, strings, hash tables, streams (`lines`/`chars`), sequences, and seqs.
 
 ## Quick Tour
 
@@ -49,7 +49,7 @@ Examples below assume `it:` as the nickname. Adapters take the iterable last, an
 (it:collect (it:unfold (lambda (s) (values s (1+ s) (< s 3))) 0)) ; => (0 1 2)
 ```
 
-Also: `iter` (lists, vectors, strings, hash tables as `(key . val)`), `once`, `empty`, `lines`, `chars`, and `from-fn` (single-pass thunk returning `(values x ok)`).
+Also: `seq` (lists, vectors, strings, hash tables as `(key . val)`), `once`, `empty`, `lines`, `chars`, and `from-fn` (single-pass thunk returning `(values x ok)`).
 
 ### Adapters (lazy)
 
@@ -68,7 +68,7 @@ Also: `iter` (lists, vectors, strings, hash tables as `(key . val)`), `once`, `e
 
 Also: `filter-map`, `map-while`, `take`, `take-while`, `skip`, `skip-while`, `step-by`, `dedup`, `chain`, `flatten` (deep, like `alexandria:flatten`), `tap` (side-effect hook).
 
-Grouping adapters (`chunks`, `windows`, `split`, `split-if`) yield lists by default; `:type` gives any type `collect` accepts (`'vector`, `'string`, ...) or `'seq:iterator`. `split`/`split-if` follow `split-sequence` (`:test`, `:test-not`, `:key`, `:remove-empty`, empty groups kept); for its `:start`/`:end`/`:count`, compose with `skip`/`take`.
+Grouping adapters (`chunks`, `windows`, `split`, `split-if`) yield lists by default; `:type` gives any type `collect` accepts (`'vector`, `'string`, ...) or `'seq:seq`. `split`/`split-if` follow `split-sequence` (`:test`, `:test-not`, `:key`, `:remove-empty`, empty groups kept); for its `:start`/`:end`/`:count`, compose with `skip`/`take`.
 
 ### Consumers & Collecting
 
@@ -86,10 +86,10 @@ Grouping adapters (`chunks`, `windows`, `split`, `split-if`) yield lists by defa
 (it:collect (it:fmap (lambda (x) (cons x (* x x))) (it:range 3)) 'hash-table)
 ```
 
-Also: `reduce`, `for-each`, `position`, `position-if`, `minimum`, `some`, `notany`, `notevery`, `last-elt`, `nth`, and `do-iter`:
+Also: `reduce`, `for-each`, `position`, `position-if`, `minimum`, `some`, `notany`, `notevery`, `last-elt`, `nth`, and `do-seq`:
 
 ```lisp
-(it:do-iter (x (it:range) :never)                               ; like dolist, with nil block
+(it:do-seq (x (it:range) :never)                                ; like dolist, with nil block
   (when (> x 3) (return x)))                                    ; => 4
 ```
 
@@ -97,7 +97,7 @@ Optional-result consumers return `(values value found-p)` or `(values nil nil)`.
 
 ### Re-iterability, Single-Pass Sources & Cursors
 
-Iterators are immutable recipes—reusing one traverses from the start (recomputing elements without caching; `collect` if that is expensive):
+Seqs are immutable recipes—reusing one traverses from the start (recomputing elements without caching; `collect` if that is expensive):
 
 ```lisp
 (let ((sq (it:fmap (lambda (x) (* x x)) (it:range 5))))
@@ -113,11 +113,11 @@ Use `it:cursor` when you need stateful stepping (`it:next` and `it:peek` only ac
 
 **Single-pass sources** (`from-fn`, `lines`, `chars`, channels) and adapters over them can only be traversed once; a second traversal signals `seq:single-pass-error`.
 
-*REPL printing:* On SBCL, re-iterable iterators preview their first `seq:*print-preview*` (default 5) elements (time-boxed to 0.2s). Single-pass iterators are never read by printing.
+*REPL printing:* On SBCL, re-iterable seqs preview their first `seq:*print-preview*` (default 5) elements (time-boxed to 0.2s). Single-pass seqs are never read by printing.
 
 ## `cl:` Sequence Interop (SBCL)
 
-On SBCL (`sb-sequence`), standard sequence functions work directly on iterators:
+On SBCL (`sb-sequence`), standard sequence functions work directly on seqs:
 
 ```lisp
 (reduce #'+ (it:fmap #'1+ (it:range 5)))                        ; => 15
@@ -126,7 +126,7 @@ On SBCL (`sb-sequence`), standard sequence functions work directly on iterators:
 (length (it:range 7))                                           ; => 7  (via exact size hint)
 ```
 
-- **Lazy / infinite-safe:** `find`/`position` (and `-if`/`-if-not`), `some`/`every`/`notany`/`notevery`, `remove`/`delete`/`substitute` (return lazy iterators), `subseq`, `map`/`concatenate`/`merge` into `'seq:iterator`, `loop … being the elements of`.
+- **Lazy / infinite-safe:** `find`/`position` (and `-if`/`-if-not`), `some`/`every`/`notany`/`notevery`, `remove`/`delete`/`substitute` (return lazy seqs), `subseq`, `map`/`concatenate`/`merge` into `'seq:seq`, `loop … being the elements of`.
 - **Single-pass traversal:** `reduce`, `count`, `map`/`concatenate`/`merge`/`coerce` into `'list`, `mismatch`.
 - **Buffers (finite only):** `sort`, `stable-sort`, `reverse`, `remove-duplicates`, `copy-seq`, `search`, and `:from-end` calls.
 - **Exact size hint required:** coercing/mapping into `'vector`/`'string`, and `:start`/`:end` on `count`, `remove`, `delete`, `substitute`, `remove-duplicates`, `mismatch`, and `search`. Without an exact hint, these signal `seq:unknown-length-error` (a `sequence:protocol-unimplemented` subclass)—use `it:collect`, `it:skip`, or `it:take` instead.
@@ -136,7 +136,7 @@ On SBCL (`sb-sequence`), standard sequence functions work directly on iterators:
 
 `seq` runs in three tiers with identical semantics:
 
-1. **Fused** — Compiler macros on consumers and `do-iter` compile literal chains into a single `tagbody` loop with zero iterator allocation.
+1. **Fused** — Compiler macros on consumers and `do-seq` compile literal chains into a single `tagbody` loop with zero seq allocation.
 2. **Dynamic** — Chains built at runtime or passed through variables fall back to closure chains (`fold` push path for consumers, `next` pull path for lock-step adapters).
 3. **`cl:` interop** — `sb-sequence` methods delegating to the dynamic tier (~1.1x dynamic).
 
@@ -147,19 +147,19 @@ On SBCL (`sb-sequence`), standard sequence functions work directly on iterators:
 | hand loop | 8.6ms (1.0x) | 10.0ms (1.0x) | 4.9ms (1.0x) | 7.3ms (1.0x) | 8.9ms (1.0x) |
 | seq fused | 10.0ms (1.2x) | 11.7ms (1.2x) | 6.9ms (1.4x) | 27.2ms (3.7x) | 12.2ms (1.4x) |
 | seq dynamic | 76.7ms (8.9x) | 87.6ms (8.8x) | 82.1ms (16.7x) | 257.0ms (35.0x) | 98.3ms (11.0x) |
-| `cl:` on iterators | 84.1ms (9.7x) | 97.6ms (9.8x) | 89.4ms (18.2x) | 287.0ms (39.1x) | 107.6ms (12.0x) |
+| `cl:` on seqs | 84.1ms (9.7x) | 97.6ms (9.8x) | 89.4ms (18.2x) | 287.0ms (39.1x) | 107.6ms (12.0x) |
 
 *Workloads: W1 `range→filter→map→sum`; W2 `vector→map→filter→sum`; W3 `range ∞→filter→map→find-if`; W4 `map + (range N) (range ∞→filter→map)`; W5 `range ∞→filter→map→take N/2→sum`.*
 
 ## Extending
 
-Implement `it:iter` returning `it:make-iterator` with a `:next` opener (called once per traversal to allocate fresh state and return a `(values x ok)` thunk), plus optional `:fold`, `:size-hint`, `:single-pass`, and `:sources`:
+Implement `it:seq` returning `it:make-seq` with a `:next` opener (called once per traversal to allocate fresh state and return a `(values x ok)` thunk), plus optional `:fold`, `:size-hint`, `:single-pass`, and `:sources`:
 
 ```lisp
 (defstruct countdown (from 3))
 
-(defmethod it:iter ((c countdown))
-  (it:make-iterator
+(defmethod it:seq ((c countdown))
+  (it:make-seq
    :next (lambda ()
            (let ((n (countdown-from c)))
              (lambda () (if (plusp n) (values (prog1 n (decf n)) t) (values nil nil)))))
@@ -174,7 +174,7 @@ To opt a custom source or adapter into compile-time loop fusion, register it wit
 
 `(asdf:load-system :seq/conc)` integrates with [`../conc`](../conc) channels and fibers:
 
-- `it:from-chan` — fusion-enabled single-pass iterator over a channel (`(it:iter ch)` also works, but blocks the OS thread inside fibers).
+- `it:from-chan` — fusion-enabled single-pass seq over a channel (`(it:seq ch)` also works, but blocks the OS thread inside fibers).
 - `it:send-all` — pushes an iterable into a channel (`:close t` to close when done).
 - Registers CPS macros so fused chains over `from-chan` **park the fiber** instead of blocking its OS thread.
 
@@ -192,7 +192,7 @@ To opt a custom source or adapter into compile-time loop fusion, register it wit
 
 - **No memoized lazy-seqs:** intentionally omitted to avoid head-retention under SBCL's conservative stack scanning; re-traversal recomputes, so `collect` when needed.
 - **Fusion requires literal chains:** binding a chain to a variable before consuming it falls back to the dynamic tier.
-- **Source retention:** holding an iterator keeps its underlying source (e.g., a large list) alive for potential re-traversal.
+- **Source retention:** holding a seq keeps its underlying source (e.g., a large list) alive for potential re-traversal.
 - **Non-SBCL Lisps:** `cl:` sequence interop is SBCL-only (`sb-sequence`), and `seq:*print-preview*` defaults to `nil`.
 
 ## Tests & Benchmarks

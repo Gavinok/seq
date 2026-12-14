@@ -1,5 +1,5 @@
 (defsystem "seq"
-  :description "Lazy, Rust-style iterators that are also Common Lisp sequences."
+  :description "Lazy sequences (seqs) in the spirit of Rust iterators and Clojure seqs, that are also Common Lisp sequences."
   :version "0.1.0"
   :license "MIT"
   :serial t

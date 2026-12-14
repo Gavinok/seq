@@ -204,8 +204,8 @@
   ;; :type
   (check-iterable (lambda () (it:chunks 2 "abcde" :type 'string)) '("ab" "cd" "e"))
   (is (equalp '(#(0 1) #(2)) (it:collect (it:chunks 2 (it:range 3) :type 'vector))))
-  (let ((groups (it:collect (it:chunks 2 (it:range 3) :type 'it:iterator))))
-    (is (every #'it:iteratorp groups))
+  (let ((groups (it:collect (it:chunks 2 (it:range 3) :type 'it:seq))))
+    (is (every #'it:seqp groups))
     (is (equal '((0 1) (2)) (mapcar #'it:collect groups)))))
 
 (test windows-tests
@@ -224,7 +224,7 @@
   ;; :type
   (check-iterable (lambda () (it:windows 2 "abc" :type 'string)) '("ab" "bc"))
   (is (equalp '(#(0 1) #(1 2)) (it:collect (it:windows 2 (it:range 3) :type 'vector))))
-  (is (every #'it:iteratorp (it:collect (it:windows 2 (it:range 3) :type 'it:iterator)))))
+  (is (every #'it:seqp (it:collect (it:windows 2 (it:range 3) :type 'it:seq)))))
 
 (test split-tests
   ;; Same groups as SPLIT-SEQUENCE: delimiters dropped, empty groups kept.
@@ -247,8 +247,8 @@
   (is (equal '(1 nil) (hint (it:split 0 (it:range)))))
   (is (equal '(1 6) (hint (it:split 0 (it:range 5)))))
   (is (equal '(0 6) (hint (it:split 0 (it:range 5) :remove-empty t))))
-  ;; :type iterator
-  (is (every #'it:iteratorp (it:collect (it:split 0 '(1 0 2) :type 'it:iterator)))))
+  ;; :type seq
+  (is (every #'it:seqp (it:collect (it:split 0 '(1 0 2) :type 'it:seq)))))
 
 (test split-if-tests
   (check-iterable (lambda () (it:split-if #'zerop '(1 2 0 3 0 4))) '((1 2) (3) (4)))
@@ -282,7 +282,7 @@
   (let ((c (it:cursor (it:cycle '(1 2 3)))) (got '()))
     (it:next c)
     (block stop
-      (it::%do-fold (x (it:iter c)) (push x got) (when (= (length got) 6) (return-from stop))))
+      (it::%do-fold (x (it:seq c)) (push x got) (when (= (length got) 6) (return-from stop))))
     (is (equal '(2 3 1 2 3 1) (reverse got)))))
 
 (test dedup-tests

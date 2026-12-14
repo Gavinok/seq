@@ -39,11 +39,11 @@
      fused))
 
 (defvar *iterators-made* 0)
-(defmethod initialize-instance :after ((i it:iterator) &key)
+(defmethod initialize-instance :after ((i it:seq) &key)
   (incf *iterators-made*))
 
 (defmacro allocations (form)
-  "Number of iterators FORM allocates."
+  "Number of seqs FORM allocates."
   `(let ((before *iterators-made*)) ,form (- *iterators-made* before)))
 
 (defun fusedp (form)
@@ -56,7 +56,7 @@
   (let ((exp (funcall (compiler-macro-function (car form)) form nil)))
     (labels ((walk (x) (if (consp x)
                            (or (walk (car x)) (walk (cdr x)))
-                           (member x '(it:make-iterator it:fmap it:filter it:take it:zip
+                           (member x '(it:make-seq it:fmap it:filter it:take it:zip
                                        it:chain it:enumerate it:fold)))))
       (not (walk exp)))))
 
@@ -82,7 +82,7 @@
                   (it:notevery #'evenp (it:range 3))
                   (it:minimum (it:unfold (lambda (s) (values s s nil)) 0) :key #'-)
                   (it:maximum (it:from-fn (lambda () (values 1 nil))))
-                  (it:last-elt (it:skip-while #'evenp (it:iter '(1 2))))
+                  (it:last-elt (it:skip-while #'evenp (it:seq '(1 2))))
                   (it:nth 2 (it:fmap #'+ '(1 2 3) #(1 2 3)))))
     (is (fusedp form) "~S was not fused" form)
     (is (no-adapter-calls-p form) "~S still calls adapter functions" form))
@@ -104,10 +104,10 @@
     (is (= 0 (allocations (it:collect (it:chain xs v (it:range 3)) 'vector))))
     (is (= 0 (allocations (it:size (it:enumerate (it:take 5 (it:repeat 1)))))))
     (is (= 0 (allocations (it:find-if #'evenp (it:iterate #'1+ 1)))))
-    ;; non-fixnum range arguments fall back to one runtime iterator
+    ;; non-fixnum range arguments fall back to one runtime seq
     (is (= 1 (allocations (it:size (it:take 2 (it:range 0 (expt 10 20)))))))
     (is (= 1 (allocations (it:size (it:fmap #'1+ (it:range 0 3.5))))))
-    ;; an unknown value that is not a list or a specialized simple array costs one iterator
+    ;; an unknown value that is not a list or a specialized simple array costs one seq
     (let ((s (make-array 3 :adjustable t :initial-contents "abc")) (it (it:range 3)))
       (is (= 1 (allocations (it:collect (it:fmap #'char-upcase s)))))
       (is (= 0 (allocations (it:collect (it:fmap #'1+ it))))))
@@ -116,10 +116,10 @@
           (u8 (make-array 3 :element-type '(unsigned-byte 8) :initial-element 1))
           (df (make-array 3 :element-type 'double-float :initial-element 1d0))
           (fx (make-array 3 :element-type 'fixnum :initial-element 1)))
-      (is (= 0 (allocations (it:count-if #'alpha-char-p (it:iter str)))))
-      (is (= 0 (allocations (it:count-if #'plusp (it:iter u8)))))
-      (is (= 0 (allocations (it:count-if #'plusp (it:iter df)))))
-      (is (= 0 (allocations (it:count-if #'plusp (it:iter fx))))))))
+      (is (= 0 (allocations (it:count-if #'alpha-char-p (it:seq str)))))
+      (is (= 0 (allocations (it:count-if #'plusp (it:seq u8)))))
+      (is (= 0 (allocations (it:count-if #'plusp (it:seq df)))))
+      (is (= 0 (allocations (it:count-if #'plusp (it:seq fx))))))))
 
 ;;; Equivalence
 
@@ -138,7 +138,7 @@
      (it:take 4 (it:range 3 nil -2)) (it:take 4 (it:range 3 nil 2))
      (it:take 4 (it:range fl nil)) (it:take 3 (it:range big nil))
      (it:repeat 'x 3) (it:repeat 'x 0) (it:repeat 'x n))
-    ;; a non-literal step falls back to a runtime iterator
+    ;; a non-literal step falls back to a runtime seq
     (let ((step 3))
       (same-collect (it:range 0 10 step) (it:range 10 0 (- step))))))
 
@@ -172,14 +172,14 @@
      (it:unfold (lambda (s) (values s s nil)) 0)
      (it:from-fn (let ((i 0)) (lambda () (if (< i 4) (values (incf i) t) (values nil nil)))))
      (it:from-fn (lambda () (values nil nil)))
-     (it:iter xs)
+     (it:seq xs)
      (it:fmap #'1+ xs) (it:fmap #'1+ v) (it:fmap #'char-upcase s) (it:fmap #'car h)
      (it:fmap #'1+ nil) (it:fmap #'1+ #())
      (it:fmap #'1+ (make-array 3 :adjustable t :initial-contents '(1 2 3)))
      (it:fmap #'1+ (make-array 3 :element-type 'fixnum :initial-contents '(1 2 3)))
      (it:fmap #'1+ (it:range 5)) (it:fmap #'1+ (list 1 2 3))
      (it:fmap #'1+ (coerce '(1 2 3) 'simple-vector))
-     (it:fmap #'1+ (it:iter xs)) (it:fmap #'1+ (it:iter v)) (it:fmap #'char-upcase (it:iter s))
+     (it:fmap #'1+ (it:seq xs)) (it:fmap #'1+ (it:seq v)) (it:fmap #'char-upcase (it:seq s))
      (it:fmap #'1+ (it:from-fn (let ((i 0)) (lambda () (if (< i 3) (values (incf i) t) (values nil nil))))))
      (it:chain nil xs nil v s h))
     ;; dotted lists fail the same way
@@ -217,7 +217,7 @@
      (it:step-by 2 (it:chain (it:range 3) (it:range 10 14)))
      (it:filter p (it:chain (it:range 3) (it:range 10 14)))
      (it:tap #'identity (it:range 3))
-     ;; adapters that are not fused are opaque runtime iterators
+     ;; adapters that are not fused are opaque runtime seqs
      (it:fmap #'1+ (it:flat-map (lambda (x) (list x x)) '(1 2)))
      (it:fmap #'1+ (it:scan #'+ 0 (it:range 5)))
      (it:fmap #'length (it:chunks 2 (it:range 6)))
@@ -330,7 +330,7 @@
     (signals error (it:sum (it:range 0 10 step)))
     (signals type-error (it:sum '(1 a)))
     (signals type-error (it:sum (it:fmap #'identity '(1 a))))
-    (signals type-error (it:collect (it:fmap #'1+ (it:iter 5))))
+    (signals type-error (it:collect (it:fmap #'1+ (it:seq 5))))
     (signals type-error (it:sum (it:fmap #'1+ 5)))
     (signals error (it:fold 3 0 (it:range 3)))))
 
@@ -355,7 +355,7 @@
     (is (equal '(4) (it:collect (it:take-while (lambda (x) (< x 5)) (it:fmap #'identity src)))))
     ;; take-while consumed the failing element, as the unfused adapter does
     (is (eql 6 (it:next src))))
-  ;; a cursor runs out once; an iterator in a variable is re-iterable
+  ;; a cursor runs out once; a seq in a variable is re-iterable
   (let ((src (it:cursor (it:range 3))))
     (is (= 6 (it:sum (it:fmap #'1+ (it:fmap #'identity src)))))
     (is (equal '(nil nil) (multiple-value-list (it:next src))))
@@ -385,7 +385,7 @@
     (is (equal (run-both nil) (run-both t)))))
 
 (test variable-sources-equivalence
-  ;; the runtime fallback (expand-unknown) for a variable holding an iterator, a
+  ;; the runtime fallback (expand-unknown) for a variable holding a seq, a
   ;; cursor or a single-pass source, fused and unfused
   (let ((it (it:range 6)) (xs (list 1 2 3)) (s "abc"))
     (same (it:collect (it:fmap #'1+ it)))
@@ -466,20 +466,20 @@
   (same (let ((n 0)) (list (it:some (lambda (x) (incf n) (> x 3)) (it:filter (lambda (x) (incf n 100) t) (it:range))) n)))
   (same (let ((n 0)) (list (it:collect (it:zip (it:fmap (lambda (x) (incf n) x) '(1 2 3)) (it:take 2 (it:range)))) n))))
 
-(test do-iter-tests
+(test do-seq-tests
   (let ((acc '()))
-    (it:do-iter (x (it:fmap #'1+ (it:range 3))) (push x acc))
+    (it:do-seq (x (it:fmap #'1+ (it:range 3))) (push x acc))
     (is (equal '(3 2 1) acc)))
   ;; result form, with the variable bound to nil
-  (is (equal '(:done nil) (let ((n 0)) (it:do-iter (x '(1 2) (list :done x)) (incf n)))))
-  (is (= 6 (let ((n 0)) (it:do-iter (x '(1 2 3) n) (incf n x)))))
+  (is (equal '(:done nil) (let ((n 0)) (it:do-seq (x '(1 2) (list :done x)) (incf n)))))
+  (is (= 6 (let ((n 0)) (it:do-seq (x '(1 2 3) n) (incf n x)))))
   ;; implicit nil block
-  (is (eql 2 (it:do-iter (x (it:range) :never) (when (> x 1) (return x)))))
-  (is (eql 3 (it:do-iter (x '(1 2 3 4)) (when (= x 3) (return x)))))
-  (is (null (it:do-iter (x '()) (return 1))))
+  (is (eql 2 (it:do-seq (x (it:range) :never) (when (> x 1) (return x)))))
+  (is (eql 3 (it:do-seq (x '(1 2 3 4)) (when (= x 3) (return x)))))
+  (is (null (it:do-seq (x '()) (return 1))))
   ;; every kind of iterable
   (flet ((collect (it)
-           (let ((acc '())) (it:do-iter (x it) (push x acc)) (nreverse acc))))
+           (let ((acc '())) (it:do-seq (x it) (push x acc)) (nreverse acc))))
     (is (equal '(1 2 3) (collect '(1 2 3))))
     (is (equal '(1 2 3) (collect (vector 1 2 3))))
     (is (equal '(#\a #\b) (collect "ab")))
@@ -490,45 +490,45 @@
     (is (null (collect #()))))
   ;; declarations and tags in the body, like dolist
   (is (equal '(2 4) (let ((acc '()))
-                      (it:do-iter (x (it:filter #'evenp (it:range 1 5)))
+                      (it:do-seq (x (it:filter #'evenp (it:range 1 5)))
                         (declare (fixnum x))
                         (push x acc))
                       (nreverse acc))))
   (is (equal '(1 1 1) (let ((acc '()) (n 0))
-                        (it:do-iter (x '(a))
+                        (it:do-seq (x '(a))
                           again
                           (push 1 acc)
                           (when (< (incf n) 3) (go again)))
                         acc)))
   ;; fresh binding per iteration, so closures capture each element
   (let ((fns '()))
-    (it:do-iter (x '(1 2 3)) (push (lambda () x) fns))
+    (it:do-seq (x '(1 2 3)) (push (lambda () x) fns))
     (is (equal '(3 2 1) (mapcar #'funcall fns))))
   ;; nested loops, zip, chain, enumerate
   (is (equal '((0 a) (0 b) (1 a) (1 b))
              (let ((acc '()))
-               (it:do-iter (i (it:range 2))
-                 (it:do-iter (c '(a b)) (push (list i c) acc)))
+               (it:do-seq (i (it:range 2))
+                 (it:do-seq (c '(a b)) (push (list i c) acc)))
                (nreverse acc))))
   (is (equal '(((1 a) . 0) ((2 b) . 1))
              (let ((acc '()))
-               (it:do-iter (p (it:enumerate (it:zip '(1 2 3) '(a b))))
+               (it:do-seq (p (it:enumerate (it:zip '(1 2 3) '(a b))))
                  (push (cons (cdr p) (car p)) acc))
                (nreverse acc))))
   (is (equal '(1 2 3 4) (let ((acc '()))
-                          (it:do-iter (x (it:chain '(1 2) (vector 3) (it:range 4 5))) (push x acc))
+                          (it:do-seq (x (it:chain '(1 2) (vector 3) (it:range 4 5))) (push x acc))
                           (nreverse acc))))
   ;; the iterable form is evaluated once
   (let ((n 0))
-    (it:do-iter (x (progn (incf n) '(1 2 3))) (progn x))
+    (it:do-seq (x (progn (incf n) '(1 2 3))) (progn x))
     (is (= 1 n)))
   ;; cursor variables keep their position after an early exit
   (let ((src (it:cursor (it:range 10))))
-    (it:do-iter (x (it:fmap #'identity src)) (when (= x 3) (return)))
+    (it:do-seq (x (it:fmap #'identity src)) (when (= x 3) (return)))
     (is (eql 4 (it:next src))))
-  ;; do-iter over a chain
+  ;; do-seq over a chain
   (is (= 15 (let ((n 0))
-              (it:do-iter (x (it:fmap #'1+ (it:filter #'evenp (it:range 5))))
+              (it:do-seq (x (it:fmap #'1+ (it:filter #'evenp (it:range 5))))
                 (incf n x))
               (+ n 6)))))
 
@@ -575,7 +575,7 @@
     (same (it:collect (it:chain (countdown 2) (countdown 1))))
     (same (it:sum (it:take 2 (countdown 10)))))
   (same-log (it:collect (countdown (tr :n 3))))
-  (is (equal '(3 2 1) (let ((acc '())) (it:do-iter (x (countdown 3)) (push x acc)) (nreverse acc))))
+  (is (equal '(3 2 1) (let ((acc '())) (it:do-seq (x (countdown 3)) (push x acc)) (nreverse acc))))
   ;; calls with the wrong number of arguments are not matched
   (is (not (fusedp '(it:sum (countdown 1 2))))))
 
@@ -661,7 +661,7 @@
     (same-log (it:last-elt (it:filter #'ev (it:range 7))))
     (same-log (it:size (it:skip-while #'ev (it:filter #'ev (it:range 7)))))
     (let ((acc '()))
-      (it:do-iter (x (it:take 4 (it:filter #'evenp (it:range))))
+      (it:do-seq (x (it:take 4 (it:filter #'evenp (it:range))))
         (push x acc))
       (is (equal acc '(6 4 2 0))))))
 
@@ -673,12 +673,12 @@
                        (make-array 6 :element-type 'double-float :initial-contents (mapcar #'float list 
                                                                                            (make-list 6 :initial-element 1d0)))
                        (coerce '(#\a #\b #\c) '(simple-array character (*))))))
-    (is (= 21 (it:sum (it:iter (first arrays)))))
-    (is (= 21 (it:sum (it:iter (second arrays)))))
-    (is (= 21d0 (it:sum (it:iter (third arrays)))))
-    (is (equal '(3 4) (it:collect (it:take 2 (it:filter (lambda (x) (> x 2)) (it:iter (second arrays)))))))
-    (is (= 3 (it:count-if #'alpha-char-p (it:iter (fourth arrays)))))
+    (is (= 21 (it:sum (it:seq (first arrays)))))
+    (is (= 21 (it:sum (it:seq (second arrays)))))
+    (is (= 21d0 (it:sum (it:seq (third arrays)))))
+    (is (equal '(3 4) (it:collect (it:take 2 (it:filter (lambda (x) (> x 2)) (it:seq (second arrays)))))))
+    (is (= 3 (it:count-if #'alpha-char-p (it:seq (fourth arrays)))))
     (is (equal '(#\A #\B #\C) (it:collect (it:fmap #'char-upcase (fourth arrays)))))
     ;; zero-length and mixed-type arguments
-    (is (= 0 (it:sum (it:iter (make-array 0 :element-type 'double-float)))))
-    (is (equal '(1 2 3 4 5 6) (it:collect (it:chain (it:iter (first arrays)) nil))))))
+    (is (= 0 (it:sum (it:seq (make-array 0 :element-type 'double-float)))))
+    (is (equal '(1 2 3 4 5 6) (it:collect (it:chain (it:seq (first arrays)) nil))))))

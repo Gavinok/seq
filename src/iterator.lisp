@@ -1,11 +1,11 @@
-;;;; Core types and protocol: re-iterable ITERATORs and stateful CURSORs.
+;;;; Core types and protocol: re-iterable SEQs and stateful CURSORs.
 ;;;;
-;;;; An ITERATOR is an immutable, lazy recipe holding no traversal state.  Each
+;;;; A SEQ is an immutable, lazy recipe holding no traversal state.  Each
 ;;;; traversal OPENS it, building fresh state and returning either side of the
 ;;;; protocol:
 ;;;;   (open-next it) -> NEXT thunk: () -> (values element t), or (values nil nil)  [pull]
 ;;;;   (open-fold it) -> FOLD function: (k) -> calls K on each element              [push]
-;;;; MAKE-ITERATOR takes openers (called once per traversal) for each side; only
+;;;; make-seq takes openers (called once per traversal) for each side; only
 ;;;; the side a consumer asks for is built.  Parameters are captured outside the
 ;;;; openers, per-traversal state inside them.  A CURSOR is one open traversal
 ;;;; with an identity (see below).  See docs/PLAN.md.
@@ -13,15 +13,15 @@
 ;;;; Invariants every source and adapter must keep:
 ;;;;  * Opening never computes elements.
 ;;;;  * Traversals are independent and yield the same elements, unless the
-;;;;    iterator is SINGLE-PASS (reads a stream, channel or thunk): it may be
+;;;;    seq is SINGLE-PASS (reads a stream, channel or thunk): it may be
 ;;;;    opened once, then signals SINGLE-PASS-ERROR.  Adapters inherit this from
 ;;;;    their sources.
 ;;;;  * An exhausted NEXT thunk keeps returning (values nil nil).
 ;;;;  * A FOLD function advances its state past an element BEFORE calling K, so a
 ;;;;    non-local exit out of K consumes exactly the delivered elements.
 ;;;;  * SIZE-HINT is a function of no arguments returning (values lower
-;;;;    upper-or-nil); lower = upper means exact.  It must not open the iterator.
-;;;;    A cursor's hint is its iterator's minus the elements already taken.
+;;;;    upper-or-nil); lower = upper means exact.  It must not open the seq.
+;;;;    A cursor's hint is its seq's minus the elements already taken.
 (in-package #:seq)
 
 (defmacro %generic (&body body)
@@ -45,62 +45,62 @@ reach a count beyond MOST-POSITIVE-FIXNUM."
         ((typep n 'unsigned-byte) most-positive-fixnum)
         (t (error 'type-error :datum n :expected-type `(integer ,lower)))))
 
-(defclass iterator (#+sbcl sequence standard-object)
+(defclass seq (#+sbcl sequence standard-object)
   ((open-next :initarg :next :type function :reader %open-next)
    (open-fold :initarg :fold :initform nil :type (or null function) :reader %open-fold)
    (size-hint :initarg :size-hint :initform nil :type (or null function) :reader %size-hint)
    (pass :initarg :pass :initform :multi :type (member :multi :single :spent)
          :accessor %pass))
   (:documentation "A lazy, re-iterable sequence of elements, computed on demand.
-Each traversal starts from the beginning (see OPEN-NEXT); a single-pass iterator
+Each traversal starts from the beginning (see OPEN-NEXT); a single-pass seq
 can be traversed once.  Also a CL sequence.  Use CURSOR to step through one."))
 
-(defun make-iterator (&key next fold size-hint single-pass sources)
-  "Make an ITERATOR from openers.  NEXT (required) is a function of no
+(defun make-seq (&key next fold size-hint single-pass sources)
+  "Make a SEQ from openers.  NEXT (required) is a function of no
 arguments, called once per traversal, that creates the traversal's state and
 returns its NEXT thunk: () -> (values element t), or (values nil nil) at the end.
 FOLD (optional, a faster push path) is likewise called once per traversal and
 returns a function (k) that calls K on each element.  SIZE-HINT is a function
 returning (values lower upper-or-nil) for a full traversal.  SINGLE-PASS true
-means the iterator reads external state and may be opened only once.  SOURCES
-is a list of the iterators an adapter reads; the result is single-pass when any
+means the seq reads external state and may be opened only once.  SOURCES
+is a list of the seqs an adapter reads; the result is single-pass when any
 of them is."
   (check-type next function)
   (check-type fold (or null function))
   (check-type size-hint (or null function))
-  (make-instance 'iterator :next next :fold fold :size-hint size-hint
+  (make-instance 'seq :next next :fold fold :size-hint size-hint
                            :pass (if (or single-pass
                                            (cl:some (lambda (s) (not (eq (%pass s) :multi))) sources))
                                        :single :multi)))
 
-(declaim (inline iteratorp))
-(defun iteratorp (x)
-  "True when X is an ITERATOR."
-  (typep x 'iterator))
+(declaim (inline seqp))
+(defun seqp (x)
+  "True when X is a SEQ."
+  (typep x 'seq))
 
 (define-condition single-pass-error (error)
-  ((iterator :initarg :iterator :reader single-pass-error-iterator))
+  ((seq :initarg :seq :reader single-pass-error-seq))
   (:report (lambda (c s)
              (format s "~S is single-pass (it reads a stream, a channel or a thunk) ~
                         and has already been traversed.  To traverse it more than once, ~
                         collect it first: (seq:collect it 'vector)."
-                     (single-pass-error-iterator c))))
-  (:documentation "Signalled when a single-pass iterator is opened a second time."))
+                     (single-pass-error-seq c))))
+  (:documentation "Signalled when a single-pass seq is opened a second time."))
 
 (defun single-pass-p (it)
   (not (eq (%pass it) :multi)))
 
 (declaim (inline %claim))
 (defun %claim (it)
-  "Account for opening IT: a single-pass iterator becomes spent."
+  "Account for opening IT: a single-pass seq becomes spent."
   (case (%pass it)
     (:multi nil)
     (:single (setf (%pass it) :spent) nil)
-    (t (error 'single-pass-error :iterator it))))
+    (t (error 'single-pass-error :seq it))))
 
 (declaim (inline open-next))
 (defun open-next (it)
-  "Start a traversal of the ITERATOR IT and return its NEXT thunk:
+  "Start a traversal of the SEQ IT and return its NEXT thunk:
 () -> (values element t), or (values nil nil) once exhausted."
   (%claim it)
   (funcall (the function (%open-next it))))
@@ -115,7 +115,7 @@ of them is."
 
 (declaim (inline open-fold))
 (defun open-fold (it)
-  "Start a traversal of the ITERATOR IT and return its FOLD function: (k) calls
+  "Start a traversal of the SEQ IT and return its FOLD function: (k) calls
 K on each element in order.  Stop early with a non-local exit from K."
   (%claim it)
   (let ((of (%open-fold it)))
@@ -124,7 +124,7 @@ K on each element in order.  Stop early with a non-local exit from K."
         (%fold-from-next (funcall (the function (%open-next it)))))))
 
 (defmacro %do-fold ((var it) &body body)
-  "Traverse the ITERATOR IT through its FOLD path, running BODY for each element.
+  "Traverse the SEQ IT through its FOLD path, running BODY for each element.
 Use RETURN-FROM an enclosing block to stop early."
   (let ((k (gensym "K")))
     `(flet ((,k (,var) ,@body))
@@ -134,12 +134,12 @@ Use RETURN-FROM an enclosing block to stop early."
 ;;; Helper for sources whose traversal is one step form.
 
 (defmacro %stepper ((&rest bindings) step &key declare size-hint single-pass)
-  "An ITERATOR whose traversal state is BINDINGS (a LET* list, evaluated afresh
+  "A SEQ whose traversal state is BINDINGS (a LET* list, evaluated afresh
 at every open, with DECLARE a list of declaration specifiers for them) and whose
 NEXT is the form STEP, returning (values x ok).  The FOLD path loops over STEP
 inline.  STEP must keep returning (values nil nil) once exhausted."
   (let ((k (gensym "K")) (x (gensym "X")) (ok (gensym "OK")))
-    `(make-iterator
+    `(make-seq
       :next (lambda () (let* ,bindings
                          ,@(when declare `((declare ,@declare)))
                          (lambda () ,step)))
@@ -158,7 +158,7 @@ inline.  STEP must keep returning (values nil nil) once exhausted."
 (defstruct (cursor (:constructor %make-cursor (nx hint))
                    (:predicate cursorp)
                    (:copier nil))
-  "One traversal of an iterator: NEXT and PEEK step through it.  Used as an
+  "One traversal of a seq: NEXT and PEEK step through it.  Used as an
 iterable, it continues from its current position."
   (nx #'values :type function :read-only t)
   (hint nil :type (or null function) :read-only t)
@@ -171,13 +171,13 @@ iterable, it continues from its current position."
   (print-unreadable-object (c stream :type t :identity t)
     (format stream "~:[at ~D~;done~]" (cursor-done c) (cursor-taken c))))
 
-;;; Printing.  A re-iterable iterator shows its first few elements, read by a
+;;; Printing.  A re-iterable seq shows its first few elements, read by a
 ;;; fresh traversal of its own (so printing runs that much of the pipeline,
 ;;; side effects included); a single-pass one is never read by printing.  On
 ;;; SBCL the preview is time-boxed, since e.g. (filter (constantly nil) (range))
 ;;; never yields.
 (defvar *print-preview* #+sbcl 5 #-sbcl nil
-  "How many elements of a re-iterable ITERATOR to show when printing it
+  "How many elements of a re-iterable SEQ to show when printing it
 (further limited by *PRINT-LENGTH*).  NIL or 0 shows none and never traverses.
 Off by default outside SBCL, where the preview has no time limit.")
 
@@ -196,7 +196,7 @@ Off by default outside SBCL, where the preview has no time limit.")
     #+sbcl (sb-ext:timeout () :timeout)
     (error () :error)))
 
-(defmethod print-object ((it iterator) stream)
+(defmethod print-object ((it seq) stream)
   (let ((n (cl:min (or *print-preview* 0) (or *print-length* most-positive-fixnum))))
     (if (or (not (eq (%pass it) :multi)) (<= n 0))
         (print-unreadable-object (it stream :type t :identity t)
@@ -209,13 +209,13 @@ Off by default outside SBCL, where the preview has no time limit.")
               (:timeout (princ "(preview timed out)" stream))
               (t (format stream "(~{~S~^ ~}~:[~;~:[ ~;~]...~])" xs more (null xs)))))))))
 
-(defgeneric iter (object)
-  (:documentation "Return an ITERATOR over OBJECT (Rust's IntoIterator).
-Methods exist for iterators (identity), cursors (continuing from the cursor's
+(defgeneric seq (object)
+  (:documentation "Return a SEQ over OBJECT (Rust's IntoIterator).
+Methods exist for seqs (identity), cursors (continuing from the cursor's
 position), lists, vectors, hash tables (yielding (key . value) conses) and
 any other extensible sequence.  Wrap a NEXT thunk with FROM-FN.  Libraries add methods for their own collections."))
 
-(defmethod iter ((it iterator)) it)
+(defmethod seq ((it seq)) it)
 
 (defun cursor (iterable)
   "A CURSOR over ITERABLE: a single traversal you step through with NEXT and
@@ -223,13 +223,13 @@ PEEK, or hand to any adapter or consumer to continue from where it is.  A cursor
 given a cursor returns it unchanged."
   (if (cursorp iterable)
       iterable
-      (let ((it (iter iterable)))
+      (let ((it (seq iterable)))
         (%make-cursor (open-next it) (%size-hint it)))))
 
 (defun %not-a-cursor (x operation)
   (error 'simple-type-error
          :datum x :expected-type 'cursor
-         :format-control "~S needs a SEQ:CURSOR, got ~S.  Iterators are re-iterable ~
+         :format-control "~S needs a SEQ:CURSOR, got ~S.  Seqs are re-iterable ~
                           values; step through one with (~S (seq:cursor it))."
          :format-arguments (list operation x operation)))
 
@@ -279,17 +279,17 @@ exhausted (and from then on)."
 
 (defun size-hint (x)
   "(values lower upper-or-nil) bounds on the number of elements: for an
-ITERATOR, those of a full traversal; for a CURSOR, those remaining."
-  (cond ((iteratorp x)
+SEQ, those of a full traversal; for a CURSOR, those remaining."
+  (cond ((seqp x)
          (let ((f (%size-hint x)))
            (if f (funcall (the function f)) (values 0 nil))))
         ((cursorp x) (%cursor-size-hint x))
-        (t (error 'type-error :datum x :expected-type '(or iterator cursor)))))
+        (t (error 'type-error :datum x :expected-type '(or seq cursor)))))
 
-(defmethod iter ((c cursor))
-  "A single-pass iterator continuing from C's position.  Each call makes a new
+(defmethod seq ((c cursor))
+  "A single-pass seq continuing from C's position.  Each call makes a new
 one, so (SUM C) after (NEXT C) sums the rest."
-  (make-iterator :next (lambda () (lambda () (%cursor-next c)))
+  (make-seq :next (lambda () (lambda () (%cursor-next c)))
                  :size-hint (lambda () (%cursor-size-hint c))
                  :single-pass t))
 

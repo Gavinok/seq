@@ -76,7 +76,7 @@ has been touched yet.  Adapters pass it down only when that stays true.")
   (defun fusion-defer (var form &optional (type t))
     "Bind VAR to FORM in the fused expansion's LET*, after the bindings that
 evaluate the call's arguments (so argument forms run in their original order
-before any ITER call or argument check).  TYPE is declared when not T."
+before any SEQ call or argument check).  TYPE is declared when not T."
     (push `(,var ,form) *fusion-inits*)
     (unless (eq type t) (push `(type ,type ,var) *fusion-init-decls*))
     var)
@@ -123,7 +123,7 @@ runtime NIL means \"identity\" and CALLER must be given exactly one variable."
   (defun fusion-expand (form done)
     "Expand the source form FORM.  Returns (values bindings decls next-form);
 NEXT-FORM yields the next element or does (GO DONE).  Forms that are not
-fusable sources become runtime iterators with a list/simple-vector fast path."
+fusable sources become runtime seqs with a list/simple-vector fast path."
     (let ((recognized (fusion-recognize form))
           (mine *fusion-outer*)
           (*fusion-outer* nil))
@@ -145,12 +145,12 @@ fusable sources become runtime iterators with a list/simple-vector fast path."
 
   (defun expand-unknown (form done fast-paths)
     "Source for an arbitrary FORM.  With FAST-PATHS, lists and simple-vectors are
-walked in place; everything else is pulled through (OPEN-NEXT (ITER FORM))."
+walked in place; everything else is pulled through (OPEN-NEXT (SEQ FORM))."
     (let ((v (gensym "V")) (nx (gensym "NX")) (x (gensym "X")) (ok (gensym "OK")))
       (flet ((pull ()
                `(multiple-value-bind (,x ,ok) (funcall ,nx) (if ,ok ,x (go ,done)))))
         (if (not fast-paths)
-            (progn (fusion-defer nx `(locally (declare (notinline open-next)) (open-next (iter ,v))) 'function)
+            (progn (fusion-defer nx `(locally (declare (notinline open-next)) (open-next (seq ,v))) 'function)
                    (values `((,v ,form)) nil (pull)))
             (let ((cur (gensym "CUR")) (vec (gensym "VEC"))
                   (n (gensym "N")) (i (gensym "I"))
@@ -171,7 +171,7 @@ walked in place; everything else is pulled through (OPEN-NEXT (ITER FORM))."
                                  (if (or (listp ,v) (simple-vector-p ,v)
                                          ,@(loop for (type) in extra collect `(typep ,v ',type)))
                                      nil
-                                     (locally (declare (notinline open-next)) (open-next (iter ,v)))))
+                                     (locally (declare (notinline open-next)) (open-next (seq ,v)))))
                             '(or null function))
               (values `((,v ,form)) nil
                       `(cond ((consp ,cur) (prog1 (car ,cur) (setq ,cur (cdr ,cur))))
@@ -186,13 +186,13 @@ walked in place; everything else is pulled through (OPEN-NEXT (ITER FORM))."
   (defmacro define-fusion-source (name (done-var &rest lambda-list) &body body)
     "Register an expander so that forms (NAME ...) are fused into loops.
 LAMBDA-LIST destructures the call's arguments (&optional and &rest only; calls
-that do not fit are left as runtime iterators).  DONE-VAR is bound to the tag to
+that do not fit are left as runtime seqs).  DONE-VAR is bound to the tag to
 (GO) when the stream is exhausted.  BODY returns (values bindings decls next-form):
 BINDINGS (var form) pairs for a LET* that evaluate the argument forms exactly once
 and in order, DECLS for those variables, and NEXT-FORM an expression yielding the
 next element or doing (GO DONE-VAR).  Expand argument sub-forms with FUSION-EXPAND
 (append their bindings after your own, in argument order); use FUSION-DEFER for
-state that must be created after all argument forms ran (conversions via ITER,
+state that must be created after all argument forms ran (conversions via SEQ,
 argument checks); never expand a sub-form twice.  Adapters and sources use the
 same protocol.  Use only TAGBODY/GO-style control flow in NEXT-FORM."
     (multiple-value-bind (min max) (lambda-list-arity lambda-list)
@@ -207,7 +207,7 @@ same protocol.  Use only TAGBODY/GO-style control flow in NEXT-FORM."
 
 ;;; Sources
 
-(define-fusion-source iter (done x) (expand-unknown x done t))
+(define-fusion-source seq (done x) (expand-unknown x done t))
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defun fixnum-step-p (step)
@@ -443,10 +443,10 @@ lets the element through, and yields it."
                       ,out)
                    ,x)))))
 
-;;; (map 'seq:iterator f ...) is FMAP; any other result type is a runtime value.
+;;; (map 'seq:seq f ...) is FMAP; any other result type is a runtime value.
 
 (define-fusion-source map (done result-type f it &rest its)
-  (if (and (consp result-type) (eq (car result-type) 'quote) (eq (second result-type) 'iterator)
+  (if (and (consp result-type) (eq (car result-type) 'quote) (eq (second result-type) 'seq)
            (null (cddr result-type)))
       (funcall (first (gethash 'fmap *fusion-sources*)) done (list* f it its))
       (expand-unknown `(map ,result-type ,f ,it ,@its) done t)))
@@ -459,7 +459,7 @@ lets the element through, and yields it."
   (let ((idx (gensym "IDX")) (e (gensym "E")) (x (gensym "X")) (again (gensym "AGAIN"))
         (out (gensym "OUT")) (exh (gensym "EXH")))
     (if (fusion-recognize seq)
-        ;; A literal chain is an iterator: no length to check against.
+        ;; A literal chain is a seq: no length to check against.
         (multiple-value-bind (b d n) (let ((*fusion-outer* nil)) (fusion-expand seq done))
           (fusion-defer ss `(%count-arg ,sv 0 nil) 'fixnum)
           (fusion-defer e `(%window-end :chain ,ss ,ev ,strict) 'fixnum)
@@ -804,12 +804,12 @@ Returns NIL (decline) for keywords that cannot be fused."
 (define-fusion-consumer map (type f seq &rest seqs)
   (let ((ty (cond ((null type) :nil)
                   ((and (consp type) (eq (car type) 'quote) (null (cddr type))
-                        (member (second type) '(nil iterator list vector simple-vector string)))
+                        (member (second type) '(nil seq list vector simple-vector string)))
                    (or (second type) :nil)))))
     (case ty
       ((nil) nil)
       (:nil `(for-each #'identity (fmap ,f ,seq ,@seqs)))
-      (iterator `(fmap ,f ,seq ,@seqs))
+      (seq `(fmap ,f ,seq ,@seqs))
       (t `(collect (fmap ,f ,seq ,@seqs) ',ty)))))
 
 ;;; Several iterables are zipped by FMAP with PRED, and the results tested by IDENTITY.
@@ -879,10 +879,10 @@ Returns NIL (decline) for keywords that cannot be fused."
                                      (go ,top) ,done)
                                   (values ,res ,found))))))
 
-;;; do-iter
+;;; do-seq
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (defun fusion-expand-do-iter (var iterable body result &optional env)
+  (defun fusion-expand-do-seq (var iterable body result &optional env)
     "The expansion of (DO-ITER (VAR ITERABLE RESULT) . BODY)."
     (let ((*fusion-env* env) (*fusion-inits* nil) (*fusion-init-decls* nil)
           (*fusion-split* nil) (*fusion-guards* nil)
@@ -906,11 +906,11 @@ Returns NIL (decline) for keywords that cannot be fused."
                (declare (ignorable ,var))
                ,result)))))))
 
-(defmacro do-iter ((var iterable &optional result) &body body &environment env)
+(defmacro do-seq ((var iterable &optional result) &body body &environment env)
   "Like DOLIST over any iterable, with an implicit NIL block: run BODY with VAR
 bound to each element of ITERABLE, then evaluate RESULT (with VAR bound to NIL).
 When ITERABLE is a literal chain of fusable sources and adapters (see
 DEFINE-FUSION-SOURCE) the whole chain is compiled into this one loop; other
 forms are walked in place when they are lists or simple-vectors, and through
-ITER otherwise.  BODY may start with declarations and may contain tags."
-  (fusion-expand-do-iter var iterable body result env))
+SEQ otherwise.  BODY may start with declarations and may contain tags."
+  (fusion-expand-do-seq var iterable body result env))

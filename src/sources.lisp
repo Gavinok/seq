@@ -1,8 +1,8 @@
 ;;;; Sources: range, repeat, iterate, unfold, from-fn, once, empty, lines, chars,
-;;;; and the ITER methods for built-in collections.  See docs/PLAN.md.
+;;;; and the SEQ methods for built-in collections.  See docs/PLAN.md.
 ;;;;
 ;;;; Every source captures its parameters at construction and creates its
-;;;; traversal state inside its openers (see iterator.lisp), so it can be
+;;;; traversal state inside its openers (see seq.lisp), so it can be
 ;;;; traversed any number of times.  Sources over external state (FROM-FN,
 ;;;; LINES, CHARS, function thunks) are single-pass.
 (in-package #:seq)
@@ -100,11 +100,11 @@ Iteration stops, for good, the first time OK is nil."
                         (progn (setf done t) (values nil nil))))))))
 
 (defun from-fn (thunk)
-  "Single-pass iterator whose NEXT is THUNK: a function of no arguments
+  "Single-pass seq whose NEXT is THUNK: a function of no arguments
 returning (values x t), or (values nil nil) at the end.  Note that a thunk
 returning a single value signals the end on its first call.  Once THUNK reports
 the end it is not called again.  For a re-iterable generator use ITERATE,
-UNFOLD, or MAKE-ITERATOR with a :next opener."
+UNFOLD, or make-seq with a :next opener."
   (let ((thunk (ensure-fn thunk)))
     (declare (function thunk))
     (%stepper ((done nil))
@@ -115,14 +115,14 @@ UNFOLD, or MAKE-ITERATOR with a :next opener."
               :single-pass t)))
 
 (defun once (x)
-  "An iterator yielding X exactly once."
+  "A seq yielding X exactly once."
   (%stepper ((done nil))
             (if done (values nil nil) (progn (setf done t) (values x t)))
             :size-hint (lambda () (values 1 1))))
 
 (defun empty ()
-  "An iterator yielding nothing."
-  (make-iterator :next (lambda () (lambda () (values nil nil)))
+  "A seq yielding nothing."
+  (make-seq :next (lambda () (lambda () (values nil nil)))
                  :fold (lambda () (lambda (k) (declare (ignore k)) nil))
                  :size-hint (lambda () (values 0 0))))
 
@@ -144,9 +144,9 @@ UNFOLD, or MAKE-ITERATOR with a :next opener."
                   (if c (values c t) (progn (setf done t) (values nil nil)))))
             :single-pass t))
 
-;;; ITER methods
+;;; SEQ methods
 
-(defmethod iter ((l list))
+(defmethod seq ((l list))
   "Iterate a list.  The size hint is exact for proper lists (computed on demand)."
   (%stepper ((cur l))
             (if cur (values (pop cur) t) (values nil nil))
@@ -165,7 +165,7 @@ UNFOLD, or MAKE-ITERATOR with a :next opener."
                :declare ((fixnum i n))
                :size-hint (lambda () (let ((n (length vec))) (values n n))))))
 
-(defmethod iter ((v vector))
+(defmethod seq ((v vector))
   "Iterate a vector (its length is read when each traversal starts); simple
 vectors and strings have specialised fast paths.  Exact size hint."
   (typecase v
@@ -178,7 +178,7 @@ vectors and strings have specialised fast paths.  Exact size hint."
            (%vector-iter v simple-base-string)
            (%generic (%vector-iter v vector))))))
 
-(defmethod iter ((h hash-table))
+(defmethod seq ((h hash-table))
   "Iterate a hash table as (key . value) conses.  Each traversal snapshots the
 entries when it starts, so the table may be modified during iteration."
   (%stepper ((cur (let ((entries '()))
@@ -189,16 +189,16 @@ entries when it starts, so the table may be modified during iteration."
             :size-hint (lambda () (let ((n (hash-table-count h))) (values n n)))))
 
 #-sbcl
-(defmethod iter ((s t))
+(defmethod seq ((s t))
   "Lists, vectors and hash tables have their own methods; anything else is a TYPE-ERROR."
   (error 'type-error :datum s :expected-type '(or sequence hash-table)))
 
 #+sbcl
-(defmethod iter ((s t))
+(defmethod seq ((s t))
   "Iterate any other extensible sequence through the sequence-iterator protocol,
-starting a fresh sequence iterator for each traversal.  This is a method on T
+starting a fresh sequence seq for each traversal.  This is a method on T
 rather than on SEQUENCE because, in SBCL, a SEQUENCE method makes dispatch on
-ITERATOR (itself a SEQUENCE subclass) pick the wrong method after the first
+SEQ (itself a SEQUENCE subclass) pick the wrong method after the first
 call.  Non-sequences are a TYPE-ERROR."
   (unless (%generic (typep s 'sequence))
     (error 'type-error :datum s :expected-type '(or sequence hash-table)))
@@ -212,7 +212,7 @@ call.  Non-sequences are a TYPE-ERROR."
                    (values (prog1 (funcall elt s state)
                              (setf state (funcall step s state from-end)))
                            t))))))
-    (make-iterator
+    (make-seq
      :next #'open1
      :size-hint (%hint
                   (let ((n (handler-case (sequence:length s) (error () nil))))

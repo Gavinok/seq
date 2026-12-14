@@ -9,10 +9,10 @@
            #:some #:every #:notany #:notevery)
   (:export
    ;; core protocol
-   #:iterator #:iteratorp #:make-iterator #:size-hint #:iter
+   #:seq #:seqp #:make-seq #:size-hint
    #:open-next #:open-fold
    #:cursor #:cursorp #:next #:peek
-   #:single-pass-error #:single-pass-error-iterator
+   #:single-pass-error #:single-pass-error-seq
    #:unknown-length-error #:unknown-length-error-hint
    #:*print-preview*
    ;; sources
@@ -32,7 +32,7 @@
    #:minimum #:maximum #:last-elt #:nth
    #:partition
    ;; macros / fusion
-   #:do-iter #:define-fusion-source
+   #:do-seq #:define-fusion-source
    ;; fusion extension API
    #:fusion-expand #:fusion-defer #:fusion-fn-call #:fusion-expand-consumer
-   #:fusion-expand-do-iter))
+   #:fusion-expand-do-seq))

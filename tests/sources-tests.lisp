@@ -44,7 +44,7 @@
   (check-prefix (lambda () (it:range)) '(0 1 2 3))
   (check-prefix (lambda () (it:range 1.0 nil 0.5)) '(1.0 1.5 2.0))
   (let ((c (it:cursor (it:range))) (got '()))
-    (block stop (it::%do-fold (x (it:iter c)) (push x got) (when (= x 4) (return-from stop))))
+    (block stop (it::%do-fold (x (it:seq c)) (push x got) (when (= x 4) (return-from stop))))
     (is (equal '(5 6) (take-list 2 c)))))
 
 (test repeat-tests
@@ -123,13 +123,13 @@
                   '(#\a #\b #\c #\d) :single-pass t))
 
 (test iter-list
-  (is (equal '(1 2 3) (it:collect (it:iter '(1 2 3)))))
-  (is (null (it:collect (it:iter nil))))
-  (is (equal '(3 3) (hint (it:iter '(1 2 3)))))
+  (is (equal '(1 2 3) (it:collect (it:seq '(1 2 3)))))
+  (is (null (it:collect (it:seq nil))))
+  (is (equal '(3 3) (hint (it:seq '(1 2 3)))))
   (let ((c (it:cursor '(1 2 3)))) (it:next c) (is (equal '(2 2) (hint c))))
-  (is (equal '(0 nil) (hint (it:iter (let ((l (list 1 2))) (setf (cddr l) l) l)))))
-  (check-iterable (lambda () (it:iter '(0 1 2 3 4 5))) '(0 1 2 3 4 5))
-  (check-iterable (lambda () (it:iter nil)) '()))
+  (is (equal '(0 nil) (hint (it:seq (let ((l (list 1 2))) (setf (cddr l) l) l)))))
+  (check-iterable (lambda () (it:seq '(0 1 2 3 4 5))) '(0 1 2 3 4 5))
+  (check-iterable (lambda () (it:seq nil)) '()))
 
 (test iter-vector
   (dolist (v (list (vector 1 2 3) "abc" (coerce "abc" 'simple-base-string)
@@ -138,19 +138,19 @@
                    (make-array 5 :initial-contents '(1 2 3 4 5) :fill-pointer 3)
                    (make-array 3 :element-type 'fixnum :initial-contents '(1 2 3))))
     (let ((expected (coerce v 'list)))
-      (is (equal expected (it:collect (it:iter v))))
-      (is (equal '(3 3) (hint (it:iter v))))
+      (is (equal expected (it:collect (it:seq v))))
+      (is (equal '(3 3) (hint (it:seq v))))
       (let ((c (it:cursor v)))
         (is (eql (first expected) (it:next c)))
         (is (equal '(2 2) (hint c)))
         (is (equal (rest expected) (fold-list c)))
         (is (exhausted-p c)))
-      (check-iterable (lambda () (it:iter v)) expected)))
-  (is (null (it:collect (it:iter #()))))
-  (is (null (it:collect (it:iter ""))))
+      (check-iterable (lambda () (it:seq v)) expected)))
+  (is (null (it:collect (it:seq #()))))
+  (is (null (it:collect (it:seq ""))))
   ;; each traversal reads the length when it starts
   (let* ((v (make-array 2 :initial-contents '(1 2) :fill-pointer 2 :adjustable t))
-         (x (it:iter v)))
+         (x (it:seq v)))
     (is (equal '(1 2) (it:collect x)))
     (vector-push-extend 3 v)
     (is (equal '(1 2 3) (it:collect x)))
@@ -160,17 +160,17 @@
   (let ((h (make-hash-table)))
     (setf (gethash :a h) 1 (gethash :b h) 2)
     (is (equal '((:a . 1) (:b . 2))
-               (sort (it:collect (it:iter h)) #'string< :key #'car)))
-    (is (equal '(2 2) (hint (it:iter h))))
+               (sort (it:collect (it:seq h)) #'string< :key #'car)))
+    (is (equal '(2 2) (hint (it:seq h))))
     ;; snapshot: mutation during iteration is harmless
     (let ((n 0))
-      (it:for-each (lambda (kv) (incf n) (setf (gethash (list (car kv)) h) 0)) (it:iter h))
+      (it:for-each (lambda (kv) (incf n) (setf (gethash (list (car kv)) h) 0)) (it:seq h))
       (is (= 2 n))))
   (let ((h (make-hash-table)))
     (setf (gethash 1 h) :a (gethash 2 h) :b (gethash 3 h) :c)
-    (check-iterable (lambda () (it:iter h))
+    (check-iterable (lambda () (it:seq h))
                     (let ((l '())) (maphash (lambda (k v) (push (cons k v) l)) h) (nreverse l))))
-  (is (null (it:collect (it:iter (make-hash-table))))))
+  (is (null (it:collect (it:seq (make-hash-table))))))
 
 #+sbcl
 (progn
@@ -193,8 +193,8 @@
     (is (equal '(4 4) (hint c)))
     (is (equal '(1 2 3 4) (fold-list c)))
     (is (exhausted-p c)))
-  (check-iterable (lambda () (it:iter (make-instance 'counter-seq :n 6))) '(0 1 2 3 4 5))
-  (is (null (it:collect (it:iter (make-instance 'counter-seq :n 0)))))))
+  (check-iterable (lambda () (it:seq (make-instance 'counter-seq :n 6))) '(0 1 2 3 4 5))
+  (is (null (it:collect (it:seq (make-instance 'counter-seq :n 0)))))))
 
 (test iter-identity
-  (let* ((r (it:range 3)) (same (eq r (it:iter r)))) (is-true same)))
+  (let* ((r (it:range 3)) (same (eq r (it:seq r)))) (is-true same)))

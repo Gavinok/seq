@@ -1,8 +1,8 @@
-;;;; Integration with ../conc: channels as iterator sources and sinks, on threads and fibers.
+;;;; Integration with ../conc: channels as seq sources and sinks, on threads and fibers.
 ;;;;
-;;;;   (iter ch)                  a fresh single-pass iterator over a channel: each traversal is a
+;;;;   (seq ch)                  a fresh single-pass seq over a channel: each traversal is a
 ;;;;                              RECV loop (a second traversal of the same value signals
-;;;;                              SINGLE-PASS-ERROR; call ITER on the channel again instead)
+;;;;                              SINGLE-PASS-ERROR; call SEQ on the channel again instead)
 ;;;;   (from-chan ch)             same, but a recognized fusion source: in a fused chain RECV is
 ;;;;                              inlined, e.g. (sum (map f (from-chan ch))) is one loop
 ;;;;   (send-all iterable ch &key close)   send every element, optionally close afterwards
@@ -14,12 +14,12 @@
 ;;;; a yield point: the fiber parks instead of blocking its thread.  Fused expansions are
 ;;;; TAGBODY/GO loops, which the transformer can split at yields.  A bare channel passed to a
 ;;;; consumer, e.g. (sum ch) or (sum (map f ch)), is not recognized as a source: it goes through
-;;;; (ITER ch), which is correct but blocks the thread when called in a fiber.  Use FROM-CHAN.
+;;;; (SEQ ch), which is correct but blocks the thread when called in a fiber.  Use FROM-CHAN.
 ;;;; Literal lambda arguments inside a fiber must not contain yield points (a conc restriction).
 (in-package #:seq)
 
-(defmethod iter ((ch conc:channel))
-  "A single-pass iterator over CH (each call to ITER makes a new one, so the
+(defmethod seq ((ch conc:channel))
+  "A single-pass seq over CH (each call to SEQ makes a new one, so the
 channel itself can be iterated again: later traversals see later values).  Its
 traversal is an ordinary closure calling RECV, so inside a fiber it blocks the worker
 thread instead of parking.  In fibers, use (FROM-CHAN CH) as the source of a
@@ -32,10 +32,10 @@ literal chain instead."
   c)
 
 (defun from-chan (channel)
-  "An iterator over the values received from CHANNEL until it is closed and drained.
+  "A seq over the values received from CHANNEL until it is closed and drained.
 Early exit (take, find, ...) leaves the remaining values in the channel.  As the source
 of a literal chain it is fused with an inlined RECV (a parking RECV inside fibers)."
-  (iter (check-channel channel)))
+  (seq (check-channel channel)))
 
 (define-fusion-source from-chan (done channel)
   (let ((c (gensym "CH")) (x (gensym "X")) (ok (gensym "OK")))
@@ -50,7 +50,7 @@ CHANNEL when CLOSE is true.  Returns CHANNEL.  Inside a fiber the sends park."
   (check-channel channel)
   (flet ((s (x) (conc:send channel x)))
     (declare (dynamic-extent #'s))
-    (funcall (open-fold (iter iterable)) #'s))
+    (funcall (open-fold (seq iterable)) #'s))
   (when close (conc:close-channel channel))
   channel)
 
@@ -66,12 +66,12 @@ to decline and treat FORM as a plain call."
     (let ((it (gensym "IT")) (ch (gensym "CH")) (cl (gensym "CLOSE")) (x (gensym "X")))
       (if (and (atom channel) (atom close))
           `(let ((,ch ,channel))
-             (do-iter (,x ,iterable) (conc:send ,ch ,x))
+             (do-seq (,x ,iterable) (conc:send ,ch ,x))
              ,@(when close `((conc:close-channel ,ch)))
              ,ch)
           ;; keep the evaluation order: iterable, channel, close
-          `(let* ((,it (iter ,iterable)) (,ch ,channel) (,cl ,close))
-             (do-iter (,x ,it) (conc:send ,ch ,x))
+          `(let* ((,it (seq ,iterable)) (,ch ,channel) (,cl ,close))
+             (do-seq (,x ,it) (conc:send ,ch ,x))
              (when ,cl (conc:close-channel ,ch))
              ,ch)))))
 
@@ -84,8 +84,8 @@ to decline and treat FORM as a plain call."
                                    (cps-fused-consumer form env))))))
   (define-cps-consumers))
 
-(conc:define-cps-macro do-iter ((var iterable &optional result) &body body &environment env)
-  (fusion-expand-do-iter var iterable body result env))
+(conc:define-cps-macro do-seq ((var iterable &optional result) &body body &environment env)
+  (fusion-expand-do-seq var iterable body result env))
 
 (conc:define-cps-macro send-all (iterable channel &key close)
   (cps-send-all iterable channel close))

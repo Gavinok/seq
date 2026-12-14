@@ -1,24 +1,24 @@
 # seq: design
 
-Lazy, Rust-style iterators for Common Lisp that are also CL sequences. This is the
+Lazy, Rust/Clojure-style seqs for Common Lisp that are also CL sequences. This is the
 design contract for contributors; user documentation is in `README.md`, and the exact
-iterator protocol is in the header of `src/iterator.lisp` (read it before writing a
+seq protocol is in the header of `src/iterator.lisp` (read it before writing a
 source or adapter).
 
 ## Model: re-iterable recipes plus cursors
 
-- `seq:iterator` is a `defclass` subclassing `cl:sequence`. It is an **immutable,
+- `seq:seq` is a `defclass` subclassing `cl:sequence`. It is an **immutable,
   re-iterable recipe**: it holds a `next` *opener* and an optional `fold` *opener*, each
   called once per traversal to build fresh state, plus an optional stateless `size-hint`.
   This is what lets CL code read a sequence twice and get the same answer.
-- `(make-iterator :next opener :fold opener :size-hint fn :single-pass bool :sources list)`.
+- `(make-seq :next opener :fold opener :size-hint fn :single-pass bool :sources list)`.
   Openers take no arguments. Parameters are captured outside the opener, per-traversal
   state is created inside it.
 - `(open-next it)` / `(open-fold it)` start a traversal. Adapters open each source once,
   on one side only, inside their own opener, and list them in `:sources`.
 - `seq:cursor` is one traversal with identity: `next`, `peek`, `size-hint` (remaining).
-  `(iter cursor)` is a single-pass iterator that continues from the cursor. `next`/`peek`
-  on an iterator is a `type-error` telling you to use `cursor`.
+  `(seq cursor)` is a single-pass seq that continues from the cursor. `next`/`peek`
+  on a seq is a `type-error` telling you to use `cursor`.
 - **Single-pass** sources read external state (`from-fn`, `lines`,
   `chars`, channels). They can be opened once; the second open signals
   `single-pass-error`. An adapter is single-pass when any of its `:sources` is, so
@@ -30,11 +30,11 @@ source or adapter).
 
 ## Execution tiers (identical results)
 
-1. **Fused** (`src/fusion.lisp`). Compiler macros on consumers and `do-iter` rewrite a
-   literal chain into one `tagbody` loop with no iterator allocation. Target: within
+1. **Fused** (`src/fusion.lisp`). Compiler macros on consumers and `do-seq` rewrite a
+   literal chain into one `tagbody` loop with no seq allocation. Target: within
    about 1.5x of a hand loop. Sources are registered with `define-fusion-source` (the
    extension point `seq/conc` uses for channels). Anything not recognized becomes an
-   opaque runtime iterator, so fusion never changes results. Rules: argument forms are
+   opaque runtime seq, so fusion never changes results. Rules: argument forms are
    evaluated exactly once and in the original order; literal `lambda` / `#'name`
    arguments (including `:test`/`:key`) are inlined; compiler macros fuse only literal
    keyword arguments and otherwise decline to the function; `:start`/`:end` fuse as
@@ -44,15 +44,15 @@ source or adapter).
    compiler cannot see. Consumers use `fold`; lock-step adapters (`zip`, `take`,
    multi-argument `fmap`) use `next`. Target: about 10x a hand loop.
 3. **`cl:` interop** (`src/sequence.lisp`, SBCL only). `sb-sequence` methods so `cl:reduce`, `find-if`, `remove-if`, `map` etc. work
-   on iterators, using `fold` and laziness where possible. Target: within 1.2x of tier 2.
-   `README.md` has the support matrix. Iterators are read-only: `(setf elt)`, `fill`,
+   on seqs, using `fold` and laziness where possible. Target: within 1.2x of tier 2.
+   `README.md` has the support matrix. Seqs are read-only: `(setf elt)`, `fill`,
    `replace` and `adjust-sequence` signal `protocol-unimplemented`.
 
 `./bench.ros lib` measures all three against hand loops.
 
 ## Conventions
 
-- Adapters take the iterable **last**. Every adapter and consumer calls `iter` on it,
+- Adapters take the iterable **last**. Every adapter and consumer calls `seq` on it,
   so lists, vectors, strings, hash tables and other sequences work directly. Functions
   are not iterables; wrap a NEXT thunk with `from-fn`.
 - Optional results are `(values x t)` / `(values nil nil)`.
@@ -63,7 +63,7 @@ source or adapter).
   closure passed to `fold`.
 - Docstrings on every exported symbol; comments only where code needs explaining.
 - **SBCL 2.6.11 dispatch bug:** a fresh generic function with methods on both a user
-  subclass of `sequence` (such as `seq:iterator`) and on `sequence` itself returns the
+  subclass of `sequence` (such as `seq:seq`) and on `sequence` itself returns the
   `sequence` method from the second call onward (SBCL's own `sb-sequence:` generics are
   unaffected). In our own generics never specialize on `sequence`; use a `t` method with
   `typep`, and test dispatch with repeated, interleaved calls.
@@ -76,20 +76,20 @@ function**: on lists, vectors and strings a call valid for `cl:` gives the same 
 value and the same errors. `seq` adds any iterable as the sequence argument, extra return
 values (`find` returns `(values x found-p)`) and fusion.
 
-- `(map result-type f seq &rest seqs)`: `seq:iterator` returns a lazy iterator, `nil` is
+- `(map result-type f seq &rest seqs)`: `seq:seq` returns a lazy seq, `nil` is
   for effect, other types are collected eagerly (fused into one loop for a constant
   `'list`/`'vector`/`'simple-vector`/`'string`). Stops at the shortest input.
-- `reduce` takes `:key :from-end :start :end :initial-value`; `:from-end` on an iterator
+- `reduce` takes `:key :from-end :start :end :initial-value`; `:from-end` on a seq
   buffers into a vector.
 - `find`, `position` and `count` families take the CL lambda lists. `position` indices
-  are relative to the sequence start, not `:start`, as in CL. `:from-end` on an iterator
+  are relative to the sequence start, not `:start`, as in CL. `:from-end` on a seq
   scans everything and keeps the last match.
 
 Names with no compatible CL meaning were renamed and are no longer shadowed:
 
 | Old | New |
 |---|---|
-| lazy `map` | `fmap` (`(map 'seq:iterator ...)` expands to it) |
+| lazy `map` | `fmap` (`(map 'seq:seq ...)` expands to it) |
 | `(count it)` | `size` |
 | `min` / `max` | `minimum` / `maximum` (with `:key`) |
 | `last` | `last-elt` |
@@ -98,10 +98,10 @@ Names with no compatible CL meaning were renamed and are no longer shadowed:
 
 ## conc integration (`src/conc.lisp`, system `seq/conc`)
 
-`iter` on a conc channel (single-pass, with a `fold`); `from-chan` is also a fusion
+`seq` on a conc channel (single-pass, with a `fold`); `from-chan` is also a fusion
 source that inlines `recv`; `send-all` sends every element. Inside fibers the CPS
 transformer does not run compiler macros, so `conc:define-cps-macro`s cover every fused
-consumer (including the renamed ones), `do-iter` and `send-all`.
+consumer (including the renamed ones), `do-seq` and `send-all`.
 
 ## Verification
 
@@ -116,9 +116,9 @@ consumer (including the renamed ones), `do-iter` and `send-all`.
   through adapters and through `cl:` functions). Use `check-iterable` (finite) /
   `check-prefix` (infinite) from `tests/helpers.lisp` for every source and adapter.
 - Regression tests: find-then-count, `length` twice, `coerce` twice, `cl:` functions
-  twice on one iterator.
+  twice on one seq.
 - Fusion tests compare a fused call with the same call under `(declare (notinline ...))`
-  and check that fusion happened (`compiler-macroexpand`, or no iterator allocated).
+  and check that fusion happened (`compiler-macroexpand`, or no seq allocated).
 - Each shadowed function is compared with its `cl:` counterpart on lists, vectors and
   strings over a grid of keyword combinations, including errors.
 - Ad-hoc REPL: `ros -e '(asdf:load-asd (truename "seq.asd"))' -e '(asdf:load-system :seq)' -e '...' -q`.
