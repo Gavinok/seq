@@ -187,7 +187,13 @@
   (check-prefix (lambda () (it:chunks 3 (it:range))) '((0 1 2) (3 4 5)))
   (is (equal '(3 3) (hint (it:chunks 2 (it:range 5)))))
   (is (= 2 (counting (n) (take-list 1 (it:chunks 2 (it:fmap (lambda (x) (funcall n) x) (it:range)))))))
-  (signals error (it:chunks 0 '(1))))
+  (signals error (it:chunks 0 '(1)))
+  ;; :type
+  (check-iterable (lambda () (it:chunks 2 "abcde" :type 'string)) '("ab" "cd" "e"))
+  (is (equalp '(#(0 1) #(2)) (it:collect (it:chunks 2 (it:range 3) :type 'vector))))
+  (let ((groups (it:collect (it:chunks 2 (it:range 3) :type 'it:iterator))))
+    (is (every #'it:iteratorp groups))
+    (is (equal '((0 1) (2)) (mapcar #'it:collect groups)))))
 
 (test windows-tests
   (check-iterable (lambda () (it:windows 2 (it:range 5))) '((0 1) (1 2) (2 3) (3 4)))
@@ -201,7 +207,42 @@
   (is (equal '(4 4) (hint (it:windows 2 (it:range 5)))))
   (is (equal '(0 0) (hint (it:windows 9 (it:range 5)))))
   (is (= 3 (counting (n) (take-list 1 (it:windows 3 (it:fmap (lambda (x) (funcall n) x) (it:range)))))))
-  (signals error (it:windows 0 '(1))))
+  (signals error (it:windows 0 '(1)))
+  ;; :type
+  (check-iterable (lambda () (it:windows 2 "abc" :type 'string)) '("ab" "bc"))
+  (is (equalp '(#(0 1) #(1 2)) (it:collect (it:windows 2 (it:range 3) :type 'vector))))
+  (is (every #'it:iteratorp (it:collect (it:windows 2 (it:range 3) :type 'it:iterator)))))
+
+(test split-tests
+  ;; Same groups as SPLIT-SEQUENCE: delimiters dropped, empty groups kept.
+  (check-iterable (lambda () (it:split 0 '(1 2 0 3 0 4))) '((1 2) (3) (4)))
+  (check-iterable (lambda () (it:split #\, ",a,,b," :type 'string)) '("" "a" "" "b" ""))
+  (check-iterable (lambda () (it:split #\, "" :type 'string)) '(""))
+  (check-iterable (lambda () (it:split #\, "abc" :type 'string)) '("abc"))
+  (check-iterable (lambda () (it:split #\, ",a,,b," :type 'string :remove-empty t)) '("a" "b"))
+  (check-iterable (lambda () (it:split #\, "" :remove-empty t)) '())
+  (check-iterable (lambda () (it:split 0 (sp '(1 0 2)))) '((1) (2)) :single-pass t)
+  (check-prefix (lambda () (it:split 0 (it:fmap (lambda (x) (mod x 3)) (it:range))))
+                '(() (1 2) (1 2)))
+  ;; :test / :test-not / :key, as for CL:FIND
+  (is (equal '(("a") ("b")) (it:collect (it:split "," '("a" "," "b") :test #'string=))))
+  (is (equal '((1) (3)) (it:collect (it:split 2 '(1 2 3) :test-not #'/=))))
+  (is (equal '(((1 . a)) ((3 . c))) (it:collect (it:split 2 '((1 . a) (2 . b) (3 . c)) :key #'car))))
+  (signals error (it:split 0 '(1) :test #'eql :test-not #'eql))
+  ;; lazy: only reads up to the end of the first group
+  (is (= 3 (counting (n) (take-list 1 (it:split 2 (it:fmap (lambda (x) (funcall n) x) (it:range)))))))
+  (is (equal '(1 nil) (hint (it:split 0 (it:range)))))
+  (is (equal '(1 6) (hint (it:split 0 (it:range 5)))))
+  (is (equal '(0 6) (hint (it:split 0 (it:range 5) :remove-empty t))))
+  ;; :type iterator
+  (is (every #'it:iteratorp (it:collect (it:split 0 '(1 0 2) :type 'it:iterator)))))
+
+(test split-if-tests
+  (check-iterable (lambda () (it:split-if #'zerop '(1 2 0 3 0 4))) '((1 2) (3) (4)))
+  (check-iterable (lambda () (it:split-if #'upper-case-p "aBcDe" :type 'string)) '("a" "c" "e"))
+  (check-iterable (lambda () (it:split-if #'evenp '(2 1 4) :remove-empty t)) '((1)))
+  (check-iterable (lambda () (it:split-if #'zerop '((a . 1) (b . 0) (c . 2)) :key #'cdr))
+                  '(((a . 1)) ((c . 2)))))
 
 (test cycle-tests
   (check-iterable (lambda () (it:take 7 (it:cycle '(1 2 3)))) '(1 2 3 1 2 3 1))

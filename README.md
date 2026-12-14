@@ -60,12 +60,15 @@ Also: `iter` (lists, vectors, strings, hash tables as `(key . val)`), `once`, `e
 (it:collect (it:enumerate "ab"))                                ; => ((0 . #\a) (1 . #\b))
 (it:collect (it:chunks 2 (it:range 5)))                         ; => ((0 1) (2 3) (4))
 (it:collect (it:windows 2 (it:range 4)))                        ; => ((0 1) (1 2) (2 3))
+(it:collect (it:split #\, "a,,b" :type 'string))                ; => ("a" "" "b")
 (it:collect (it:flat-map (lambda (x) (list x x)) '(1 2)))       ; => (1 1 2 2)
 (it:collect (it:scan #'+ 0 (it:range 1 5)))                     ; => (1 3 6 10)
 (it:collect (it:take 5 (it:cycle '(a b))))                      ; => (A B A B A)
 ```
 
 Also: `filter-map`, `map-while`, `take`, `take-while`, `skip`, `skip-while`, `step-by`, `dedup`, `chain`, `flatten`, `tap` (side-effect hook).
+
+Grouping adapters (`chunks`, `windows`, `split`, `split-if`) yield lists by default; `:type` gives any type `collect` accepts (`'vector`, `'string`, ...) or `'seq:iterator`. `split`/`split-if` follow `split-sequence` (`:test`, `:test-not`, `:key`, `:remove-empty`, empty groups kept); for its `:start`/`:end`/`:count`, compose with `skip`/`take`.
 
 ### Consumers & Collecting
 

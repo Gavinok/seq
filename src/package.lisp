@@ -23,7 +23,7 @@
    ;; adapters
    #:map #:fmap #:filter #:filter-map #:map-while #:take #:take-while #:skip
    #:skip-while #:step-by #:chain #:zip #:enumerate #:flat-map #:flatten
-   #:tap #:scan #:chunks #:windows #:cycle #:dedup
+   #:tap #:scan #:chunks #:windows #:split #:split-if #:cycle #:dedup
    ;; consumers
    #:fold #:reduce #:for-each #:collect #:sum #:product #:size
    #:count #:count-if #:count-if-not #:find #:find-if #:find-if-not

@@ -319,13 +319,32 @@ itself is not yielded)."
     (%adapter (x src :state ((acc init)))
       (emit (setf acc (funcall f acc x))))))
 
-(defun chunks (n it)
-  "Lists of up to N consecutive elements of IT (the last may be shorter).  N must
-be a positive integer."
-  (let ((src (iter it)) (k (%count-arg n 1 nil)))
+;;; Grouping adapters (CHUNKS, WINDOWS, SPLIT, SPLIT-IF) build each group as a
+;;; fresh list and take a :TYPE for the group: LIST (the default, no conversion),
+;;; SEQ:ITERATOR, or any type COLLECT accepts.
+
+(defun %grouper (type)
+  "The conversion applied to each list group for the :TYPE argument TYPE: NIL
+for LIST, otherwise a function of the list."
+  (cond ((eq type 'list) nil)
+        ((eq type 'iterator) #'iter)
+        (t (lambda (g)
+             ;; COLLECT is defined later, with its compiler macro in fusion.lisp.
+             (declare (notinline collect))
+             (collect g type)))))
+
+(declaim (inline %group))
+(defun %group (wrap g)
+  (if wrap (funcall (the function wrap) g) g))
+
+(defun chunks (n it &key (type 'list))
+  "Groups of up to N consecutive elements of IT (the last may be shorter).  N must
+be a positive integer.  Each group is a list, or of TYPE: SEQ:ITERATOR or any
+type COLLECT accepts."
+  (let ((src (iter it)) (k (%count-arg n 1 nil)) (wrap (%grouper type)))
     (declare (fixnum k))
     (%adapter (x src :state ((buf '()) (c 0)) :declare ((fixnum c))
-                     :flush (when buf (emit (nreverse buf)))
+                     :flush (when buf (emit (%group wrap (nreverse buf))))
                      :size-hint (%hint
                                   (multiple-value-bind (lo hi) (size-hint src)
                                     (values (ceiling lo n) (and hi (ceiling hi n))))))
@@ -333,12 +352,13 @@ be a positive integer."
       (when (= (incf c) k)
         (let ((chunk (nreverse buf)))
           (setf buf '() c 0)
-          (emit chunk))))))
+          (emit (%group wrap chunk)))))))
 
-(defun windows (n it)
-  "Overlapping lists of exactly N consecutive elements of IT.  Fewer than N
-elements give an empty iterator.  N must be a positive integer."
-  (let ((src (iter it)) (n (%count-arg n 1 nil)))
+(defun windows (n it &key (type 'list))
+  "Overlapping groups of exactly N consecutive elements of IT.  Fewer than N
+elements give an empty iterator.  N must be a positive integer.  Each group is a
+list, or of TYPE: SEQ:ITERATOR or any type COLLECT accepts."
+  (let ((src (iter it)) (n (%count-arg n 1 nil)) (wrap (%grouper type)))
     (declare (fixnum n))
     (make-iterator
      :sources (list src)
@@ -362,11 +382,43 @@ elements give an empty iterator.  N must be a positive integer."
                      (let ((out '()))
                        (dotimes (j n)
                          (push (svref ring (mod (+ head (- n 1 j)) n)) out))
-                       (values out t)))))))
+                       (values (%group wrap out) t)))))))
      :size-hint (%hint
                   (multiple-value-bind (lo hi) (size-hint src)
                     (flet ((f (r) (cl:max 0 (+ (- r n) 1))))
                       (values (f lo) (and hi (f hi)))))))))
+
+(defun %split (match it remove-empty type)
+  "Groups of the elements of IT between elements satisfying MATCH."
+  (declare (function match))
+  (let ((src (iter it)) (wrap (%grouper type)))
+    (%adapter (x src :state ((buf '()))
+                     :flush (unless (and remove-empty (null buf))
+                              (emit (%group wrap (nreverse buf))))
+                     :size-hint (%hint
+                                  (multiple-value-bind (lo hi) (size-hint src)
+                                    (declare (ignore lo))
+                                    (values (if remove-empty 0 1) (and hi (1+ hi))))))
+      (if (funcall match x)
+          (let ((g (nreverse buf)))
+            (setf buf '())
+            (when (or g (not remove-empty))
+              (emit (%group wrap g))))
+          (push x buf)))))
+
+(defun split (item it &key key (test nil test-p) (test-not nil test-not-p) remove-empty (type 'list))
+  "Lazily split IT into the groups of elements between delimiters: elements
+matching ITEM under TEST / TEST-NOT and KEY, as for CL:FIND.  Delimiters are
+dropped.  Like SPLIT-SEQUENCE, empty groups are kept (\"a,,b\" gives three
+groups, \"\" gives one) unless REMOVE-EMPTY.  Each group is a list, or of TYPE:
+SEQ:ITERATOR or any type COLLECT accepts, e.g. STRING.  For SPLIT-SEQUENCE's
+:START, :END and :COUNT, compose with SKIP and TAKE."
+  (%split (%keyed (%item-matcher item test test-not (and test-p test-not-p)) key)
+          it remove-empty type))
+
+(defun split-if (pred it &key key remove-empty (type 'list))
+  "Like SPLIT, with delimiters the elements whose KEY satisfies PRED."
+  (%split (%keyed (ensure-fn pred) key) it remove-empty type))
 
 (defun cycle (it)
   "Repeat the elements of IT forever; an empty IT gives an empty iterator.  A
