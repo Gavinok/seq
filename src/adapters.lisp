@@ -369,6 +369,11 @@ itself is not yielded)."
 for LIST, otherwise a function of the list."
   (cond ((eq type 'list) nil)
         ((eq type 'seq) #'seq)
+        ;; Sequence types: COERCE, much faster than COLLECT's generic path, with
+        ;; a constant type for the common cases so it compiles to a direct copy.
+        ((member type '(string simple-string)) (lambda (g) (coerce g 'simple-string)))
+        ((member type '(vector simple-vector)) (lambda (g) (coerce g 'simple-vector)))
+        ((subtypep type 'sequence) (lambda (g) (coerce g type)))
         (t (lambda (g)
              ;; COLLECT is defined later, with its compiler macro in fusion.lisp.
              (declare (notinline collect))
