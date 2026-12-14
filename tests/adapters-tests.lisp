@@ -286,6 +286,6 @@
   (is (equal '(2 3 2 3 2) (take-list 5 (it:cycle (it:filter #'plusp (sp '(2 3)))))))
   ;; LENGTH refuses instead of counting (and so consuming) the source.
   (let ((it (it:filter #'oddp (sp '(1 2 3)))))
-    (signals* sb-sequence:protocol-unimplemented (length it))
+    #+sbcl (signals* sb-sequence:protocol-unimplemented (length it))
     (is (equal '(1 3) (it:collect it)))
     (signals it:single-pass-error (it:collect it))))

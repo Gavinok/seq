@@ -43,8 +43,7 @@ source or adapter).
 2. **Dynamic** (`src/adapters.lisp`, `consumers.lisp`). Closure chains for chains the
    compiler cannot see. Consumers use `fold`; lock-step adapters (`zip`, `take`,
    multi-argument `fmap`) use `next`. Target: about 10x a hand loop.
-3. **`cl:` interop** (`src/sequence.lisp`). `sb-sequence` methods (through
-   trivial-extensible-sequences) so `cl:reduce`, `find-if`, `remove-if`, `map` etc. work
+3. **`cl:` interop** (`src/sequence.lisp`, SBCL only). `sb-sequence` methods so `cl:reduce`, `find-if`, `remove-if`, `map` etc. work
    on iterators, using `fold` and laziness where possible. Target: within 1.2x of tier 2.
    `README.md` has the support matrix. Iterators are read-only: `(setf elt)`, `fill`,
    `replace` and `adjust-sequence` signal `protocol-unimplemented`.
@@ -108,6 +107,8 @@ consumer (including the renamed ones), `do-iter` and `send-all`.
 
 - `./test.ros` runs every suite and fails on test failures **and** on full compiler
   `WARNING`s. `./test.ros --conc` adds `../conc`; `--suite NAME` runs one suite.
+- The core is portable (no `sb-` symbols outside `#+sbcl`); `tests/run-portable.lisp` runs the
+  portable suites on e.g. ECL. Only `sequence.lisp` and its tests are SBCL-only.
 - Tests cover: infinite sources (laziness, via `counting`), early exit then continued
   `next`, exhaustion staying exhausted, size hints, and single-pass errors (directly,
   through adapters and through `cl:` functions). Use `check-iterable` (finite) /

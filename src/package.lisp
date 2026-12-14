@@ -1,6 +1,6 @@
 (defpackage #:seq
   (:use #:cl)
-  (:local-nicknames (#:sequence #:org.shirakumo.trivial-extensible-sequences))
+  #+sbcl (:local-nicknames (#:sequence #:sb-sequence))
   ;; Rust-style names that collide with CL.  Intended use is a package-local
   ;; nickname, e.g. (:local-nicknames (#:it #:seq)) and then (it:map ...).
   ;; Each shadowed name is a superset of the CL function of the same name.

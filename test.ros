@@ -11,7 +11,7 @@ exec ros -Q -- $0 "$@"
 (progn
   (ros:ensure-asdf)
   (unless (find-package :ql) (ros:quicklisp))
-  (ql:quickload '(:fiveam :trivial-extensible-sequences) :silent t))
+  (ql:quickload :fiveam :silent t))
 
 (defun main (&rest argv)
   (let* ((here (directory-namestring *load-truename*))

@@ -28,7 +28,7 @@
   "BODY with SBCL's efficiency notes muffled.  Only for code that is generic on
 purpose (any real, any vector, size hints that may be bignums) or cold (error
 paths), so that the notes left are the ones worth reading."
-  `(locally (declare (sb-ext:muffle-conditions sb-ext:compiler-note)) ,@body))
+  `(locally #+sbcl (declare (sb-ext:muffle-conditions sb-ext:compiler-note)) ,@body))
 
 (defmacro %hint (&body body)
   "A :SIZE-HINT function whose arithmetic is generic (see %GENERIC)."
@@ -45,7 +45,7 @@ reach a count beyond MOST-POSITIVE-FIXNUM."
         ((typep n 'unsigned-byte) most-positive-fixnum)
         (t (error 'type-error :datum n :expected-type `(integer ,lower)))))
 
-(defclass iterator (sequence standard-object)
+(defclass iterator (#+sbcl sequence standard-object)
   ((open-next :initarg :next :type function :reader %open-next)
    (open-fold :initarg :fold :initform nil :type (or null function) :reader %open-fold)
    (size-hint :initarg :size-hint :initform nil :type (or null function) :reader %size-hint)
@@ -86,6 +86,9 @@ of them is."
                         collect it first: (seq:collect it 'vector)."
                      (single-pass-error-iterator c))))
   (:documentation "Signalled when a single-pass iterator is opened a second time."))
+
+(defun single-pass-p (it)
+  (not (eq (%pass it) :multi)))
 
 (declaim (inline %claim))
 (defun %claim (it)
@@ -170,26 +173,27 @@ iterable, it continues from its current position."
 
 ;;; Printing.  A re-iterable iterator shows its first few elements, read by a
 ;;; fresh traversal of its own (so printing runs that much of the pipeline,
-;;; side effects included); a single-pass one is never read by printing.  The
-;;; preview is time-boxed, since e.g. (filter (constantly nil) (range)) never
-;;; yields.
-(defvar *print-preview* 5
+;;; side effects included); a single-pass one is never read by printing.  On
+;;; SBCL the preview is time-boxed, since e.g. (filter (constantly nil) (range))
+;;; never yields.
+(defvar *print-preview* #+sbcl 5 #-sbcl nil
   "How many elements of a re-iterable ITERATOR to show when printing it
-(further limited by *PRINT-LENGTH*).  NIL or 0 shows none and never traverses.")
+(further limited by *PRINT-LENGTH*).  NIL or 0 shows none and never traverses.
+Off by default outside SBCL, where the preview has no time limit.")
 
 (defun %preview (it n)
   "Up to N elements of IT and whether there are more; :ERROR if reading signals,
 :TIMEOUT if it takes too long."
   (declare (fixnum n))
   (handler-case
-      (sb-ext:with-timeout 0.2
+      (#+sbcl sb-ext:with-timeout #+sbcl 0.2 #-sbcl progn
         (let ((nx (open-next it)) (out '()))
           (declare (function nx))
           (dotimes (i n (values (nreverse out) (nth-value 1 (funcall nx))))
             (multiple-value-bind (x ok) (funcall nx)
               (unless ok (return (values (nreverse out) nil)))
               (push x out)))))
-    (sb-ext:timeout () :timeout)
+    #+sbcl (sb-ext:timeout () :timeout)
     (error () :error)))
 
 (defmethod print-object ((it iterator) stream)

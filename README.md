@@ -10,12 +10,13 @@ Lazy, Rust-style iterators for Common Lisp that are also real CL sequences.
 - `cl:reduce`, `cl:find-if`, `cl:remove-if`, `cl:map`, `loop … being the elements of` etc. work on iterators.
 - Infinite sources are fine: everything is lazy and pulls only what is needed.
 
-Requires SBCL (the `cl:` integration uses `sb-sequence` through
-`trivial-extensible-sequences`). Tested on SBCL 2.6.11.
+Portable Common Lisp with no dependencies; tested on SBCL 2.6.11 and ECL 26.5. The `cl:`
+integration (iterators as `cl:sequence`s) needs SBCL's extensible sequences (`sb-sequence`)
+and is only loaded on SBCL. Elsewhere, use the `seq:` functions, which accept any iterable.
 
 ## Install and load
 
-With ASDF (needs `trivial-extensible-sequences`, e.g. from Quicklisp):
+With ASDF:
 
 ```lisp
 (asdf:load-asd "/path/to/seq/seq.asd")
@@ -142,7 +143,7 @@ if you need it twice. Adapters over a single-pass source are single-pass too.
 **Printing.** A re-iterable iterator prints its first few elements, e.g.
 `#<SEQ:ITERATOR (0 1 2 3 4 ...)>` for `(it:range)`. The preview is read by a fresh
 traversal, so it runs that much of the pipeline (side effects in `fmap`/`tap` included).
-`seq:*print-preview*` sets how many elements to show (default 5, also limited by
+`seq:*print-preview*` sets how many elements to show (default 5 on SBCL, also limited by
 `*print-length*`; `nil` shows none). A preview that takes longer than 0.2 s, such as
 `(filter (constantly nil) (range))`, is abandoned. Single-pass iterators are never read by printing:
 they print as `#<SEQ:ITERATOR single-pass {…}>`, or `spent` once traversed.
@@ -339,8 +340,10 @@ exact hint everything works. `equal`/`equalp` compare iterators by identity.
   keeps the head alive; under SBCL's conservative stack scanning the head stays reachable
   from the stack and the whole realised sequence is retained, so the core has none.
   (`cycle` replays a re-iterable source and buffers only a single-pass one.)
-- **SBCL only** for the `cl:` integration (it uses `sb-sequence`). The `seq:` API itself
-  doesn't depend on that, but the system as written loads `sequence.lisp` unconditionally.
+- **SBCL only** for the `cl:` integration (it uses `sb-sequence`). On other Lisps an
+  iterator is not a `cl:sequence`, so `cl:find` etc. don't accept it (`seq:find` does), and
+  `seq:unknown-length-error` is not defined. The print preview is time-boxed only on SBCL,
+  so `seq:*print-preview*` defaults to `nil` elsewhere.
 - **SBCL 2.6.11 generic-dispatch bug.** If you define your own generics with methods on both
   `seq:iterator` and `sequence`, the `sequence` method wins from the second call onward. Use a
   `t` method with `typep` instead (details in `docs/PLAN.md`).
@@ -355,6 +358,7 @@ exact hint everything works. `equal`/`equalp` compare iterators by identity.
 ./test.ros               # all suites; fails on test failure or compiler WARNING
 ./test.ros --conc        # also the ../conc integration
 ./test.ros --suite adapters-tests   # only the named suite(s)
+ecl --norc --load tests/run-portable.lisp   # the portable suites on another Lisp (needs Quicklisp)
 
 ./bench.ros lib          # library vs hand loops (N = 10M); ./bench.ros lib 1000000 for a quick run
 ```

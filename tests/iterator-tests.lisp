@@ -53,16 +53,20 @@
     (signals it:single-pass-error (it:collect m))))
 
 (test printing
-  (flet ((pr (x) (let ((*print-length* nil) (*package* (find-package :keyword)))
-                   (prin1-to-string x))))
-    (is (string= "#<SEQ:ITERATOR (0 1 2)>" (pr (it:range 3))))
-    (is (string= "#<SEQ:ITERATOR ()>" (pr (it:empty))))
-    (is (string= "#<SEQ:ITERATOR (0 1 2 3 4 ...)>" (pr (it:range))))
-    (is (string= "#<SEQ:ITERATOR (\"a\")>" (pr (it:iter '("a")))))
-    (let ((*print-length* 2) (*package* (find-package :keyword)))
-      (is (string= "#<SEQ:ITERATOR (0 1 ...)>" (prin1-to-string (it:range)))))
+  ;; Implementations differ in how they print the type name: SBCL prints
+  ;; #<SEQ:ITERATOR (0 1 2)>, ECL #<iterator (0 1 2)>.
+  (flet ((pr (x) (let ((*print-length* nil) (it:*print-preview* 5))
+                   (string-downcase (prin1-to-string x)))))
+    #+sbcl (is (string= "#<SEQ:ITERATOR (0 1 2)>"
+                        (let ((*package* (find-package :keyword))) (prin1-to-string (it:range 3)))))
+    (is (search "iterator (0 1 2)>" (pr (it:range 3))))
+    (is (search "iterator ()>" (pr (it:empty))))
+    (is (search "iterator (0 1 2 3 4 ...)>" (pr (it:range))))
+    (is (search "iterator (\"a\")>" (pr (it:iter '("a")))))
+    (let ((*print-length* 2) (it:*print-preview* 5))
+      (is (search "iterator (0 1 ...)>" (string-downcase (prin1-to-string (it:range))))))
     (let ((it:*print-preview* nil))
-      (is (search "#<SEQ:ITERATOR ... {" (pr (it:range 3)))))
+      (is (search "iterator ..." (string-downcase (prin1-to-string (it:range 3))))))
     ;; single-pass iterators are not read by printing
     (let ((x (counter-iterator 3 :single-pass t)))
       (is (search "single-pass" (pr x)))
@@ -71,11 +75,12 @@
     ;; an error while previewing doesn't break printing
     (is (search "error while previewing"
                 (pr (it:fmap (lambda (x) (/ 1 x)) (it:range 3)))))
-    ;; nor does a preview that never finds an element
-    (is (search "preview timed out" (pr (it:filter (constantly nil) (it:range)))))))
+    ;; nor does a preview that never finds an element (SBCL only: elsewhere the
+    ;; preview has no time limit and is off by default)
+    #+sbcl (is (search "preview timed out" (pr (it:filter (constantly nil) (it:range)))))))
 
 (test iterator-is-a-sequence
-  (is (typep (counter-iterator 1) 'sequence))
+  #+sbcl (is (typep (counter-iterator 1) 'sequence))
   (is (it:iteratorp (counter-iterator 1)))
   (is (not (it:iteratorp '(1))))
   (is (eq 'it:iterator (type-of (it:iter (counter-iterator 1)))))

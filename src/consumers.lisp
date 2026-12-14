@@ -88,7 +88,7 @@ the size hint."
 (defun %bounds-error (seq start end)
   (declare (optimize (speed 1)))
   (let ((len (if (or (listp seq) (vectorp seq)) (length seq) 0)))
-    (error 'sb-kernel:bounding-indices-bad-error
+    (error #+sbcl 'sb-kernel:bounding-indices-bad-error #-sbcl 'type-error
            :datum (cons start end)
            :expected-type `(cons (integer 0 ,len) (integer ,(if (integerp start) start 0) ,len))
            :object seq)))

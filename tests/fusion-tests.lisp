@@ -541,7 +541,8 @@
     (same (it:collect (it:fmap #'local (it:range 4))))
     (same (it:collect (it:fmap (function local) (it:range 4)))))
   ;; (setf name) function designators cannot be inlined as calls
-  (same (it:collect (it:fmap (function (setf car)) '(1 2 3) (list (list 0) (list 0) (list 0))))))
+  ;; (portable code can't assume (setf car) is a function)
+  #+sbcl (same (it:collect (it:fmap (function (setf car)) '(1 2 3) (list (list 0) (list 0) (list 0))))))
 
 ;;; Extending fusion
 

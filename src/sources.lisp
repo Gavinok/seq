@@ -185,6 +185,12 @@ entries when it starts, so the table may be modified during iteration."
             :declare ((list cur))
             :size-hint (lambda () (let ((n (hash-table-count h))) (values n n)))))
 
+#-sbcl
+(defmethod iter ((s t))
+  "Lists, vectors and hash tables have their own methods; anything else is a TYPE-ERROR."
+  (error 'type-error :datum s :expected-type '(or sequence hash-table)))
+
+#+sbcl
 (defmethod iter ((s t))
   "Iterate any other extensible sequence through the sequence-iterator protocol,
 starting a fresh sequence iterator for each traversal.  This is a method on T

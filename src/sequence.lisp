@@ -23,9 +23,6 @@ operations that an iterator cannot support."))
   (error 'unknown-length-error :datum it :expected-type 'sequence
                                :operation operation :hint hint))
 
-(defun single-pass-p (it)
-  (not (eq (%pass it) :multi)))
-
 (defmethod sequence:length ((it iterator))
   "The exact size hint when there is one; otherwise counts a traversal.  An
 infinite iterator never returns.  A single-pass iterator without an exact hint
@@ -158,7 +155,7 @@ iterator signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
   (apply #'reduce function it :start (or start 0) keys))
 
 (macrolet ((def (name lead matcher result &key item)
-             `(defmethod ,(intern (string name) '#:org.shirakumo.trivial-extensible-sequences)
+             `(defmethod ,(intern (string name) '#:sb-sequence)
                   (,@lead (it iterator) &key from-end start end
                                            ,@(if item '(test test-not key) '(key)))
                 (declare (ignorable from-end))
@@ -215,7 +212,7 @@ tested value is the last of it and, for substitutions, NEW is the first."
   `(progn
      ,@(loop for (name lead item removep) in specs
              collect
-             (let* ((sym (intern (string name) '#:org.shirakumo.trivial-extensible-sequences))
+             (let* ((sym (intern (string name) '#:sb-sequence))
                     (clname (intern (string name) :cl))
                     (tested (car (cl:last lead)))
                     (new (and (not removep) (first lead)))
@@ -253,11 +250,11 @@ tested value is the last of it and, for substitutions, NEW is the first."
 ;;; Collecting operations
 
 (macrolet ((def-sort (name)
-             `(defmethod ,(intern (string name) '#:org.shirakumo.trivial-extensible-sequences)
+             `(defmethod ,(intern (string name) '#:sb-sequence)
                   ((it iterator) predicate &key key)
                 (iter (,(intern (string name) :cl) (vector-of it) predicate :key key))))
            (def-reverse (name)
-             `(defmethod ,(intern (string name) '#:org.shirakumo.trivial-extensible-sequences)
+             `(defmethod ,(intern (string name) '#:sb-sequence)
                   ((it iterator))
                 (iter (cl:nreverse (vector-of it))))))
   (def-sort sort) (def-sort stable-sort)
@@ -346,7 +343,7 @@ tested value is the last of it and, for substitutions, NEW is the first."
   (def (sequence1 iterator) (sequence2 iterator)))
 
 (macrolet ((def (name)
-             `(defmethod ,(intern (string name) '#:org.shirakumo.trivial-extensible-sequences)
+             `(defmethod ,(intern (string name) '#:sb-sequence)
                   ((it iterator) &rest keys &key &allow-other-keys)
                 (iter (apply #'cl:remove-duplicates (vector-of it) keys)))))
   (def remove-duplicates) (def delete-duplicates))

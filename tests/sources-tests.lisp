@@ -172,6 +172,8 @@
                     (let ((l '())) (maphash (lambda (k v) (push (cons k v) l)) h) (nreverse l))))
   (is (null (it:collect (it:iter (make-hash-table))))))
 
+#+sbcl
+(progn
 (defclass counter-seq (sequence standard-object)
   ((n :initarg :n :reader counter-n)))
 (defmethod sequence:length ((s counter-seq)) (counter-n s))
@@ -192,7 +194,7 @@
     (is (equal '(1 2 3 4) (fold-list c)))
     (is (exhausted-p c)))
   (check-iterable (lambda () (it:iter (make-instance 'counter-seq :n 6))) '(0 1 2 3 4 5))
-  (is (null (it:collect (it:iter (make-instance 'counter-seq :n 0))))))
+  (is (null (it:collect (it:iter (make-instance 'counter-seq :n 0)))))))
 
 (test iter-identity
   (let* ((r (it:range 3)) (same (eq r (it:iter r)))) (is-true same)))
