@@ -149,11 +149,24 @@
   (is (= 2 (counting (n) (take-list 3 (it:flat-map (lambda (x) (funcall n) (list x x)) (it:range)))))))
 
 (test flatten-tests
-  (check-iterable (lambda () (it:flatten '((1 2) nil #(3) "ab" (4)))) '(1 2 3 #\a #\b 4))
+  ;; ALEXANDRIA:FLATTEN semantics: descend conses only, drop NIL, other atoms are leaves.
+  (let ((v (vector 3)) (s "ab"))
+    (check-iterable (lambda () (it:flatten (list '(1 2) nil v s '(4)))) (list 1 2 v s 4)))
+  (check-iterable (lambda () (it:flatten '(1 (2 (3 (4 (5))))))) '(1 2 3 4 5))
+  (check-iterable (lambda () (it:flatten '(1 (2 . 3) . 4))) '(1 2 3 4))
   (check-iterable (lambda () (it:flatten nil)) '())
-  (check-iterable (lambda () (it:flatten '(nil nil))) '())
-  (check-iterable (lambda () (it:flatten (sp '((1) (2 3))))) '(1 2 3) :single-pass t)
-  (check-prefix (lambda () (it:flatten (it:fmap #'list (it:range)))) '(0 1 2)))
+  (check-iterable (lambda () (it:flatten '(nil (nil) ((nil))))) '())
+  (check-iterable (lambda () (it:flatten #((1 (2)) 3 nil))) '(1 2 3))
+  (check-iterable (lambda () (it:flatten (sp '((1) (2 (3)))))) '(1 2 3) :single-pass t)
+  (check-prefix (lambda () (it:flatten (it:fmap (lambda (x) (list x (list x))) (it:range))))
+                '(0 0 1 1 2))
+  ;; long lists loop on cdrs: no deep recursion on either path
+  (let ((long (make-list 1000000 :initial-element '(1))))
+    (is (= 1000000 (it:sum (it:flatten long))))
+    (is (= 1000000 (length (take-list 2000000 (it:flatten long))))))
+  ;; one level of arbitrary iterables is FLAT-MAP #'IDENTITY
+  (is (equal '(1 2 3 #\a #\b) (it:collect (it:flat-map #'identity '((1 2) #(3) "ab")))))
+  (is (equal '(0 0) (hint (it:flatten nil)))))
 
 (test inspect-tests
   (let ((seen '()))

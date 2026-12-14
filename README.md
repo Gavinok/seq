@@ -66,7 +66,7 @@ Also: `iter` (lists, vectors, strings, hash tables as `(key . val)`), `once`, `e
 (it:collect (it:take 5 (it:cycle '(a b))))                      ; => (A B A B A)
 ```
 
-Also: `filter-map`, `map-while`, `take`, `take-while`, `skip`, `skip-while`, `step-by`, `dedup`, `chain`, `flatten`, `tap` (side-effect hook).
+Also: `filter-map`, `map-while`, `take`, `take-while`, `skip`, `skip-while`, `step-by`, `dedup`, `chain`, `flatten` (deep, like `alexandria:flatten`), `tap` (side-effect hook).
 
 Grouping adapters (`chunks`, `windows`, `split`, `split-if`) yield lists by default; `:type` gives any type `collect` accepts (`'vector`, `'string`, ...) or `'seq:iterator`. `split`/`split-if` follow `split-sequence` (`:test`, `:test-not`, `:key`, `:remove-empty`, empty groups kept); for its `:start`/`:end`/`:count`, compose with `skip`/`take`.
 

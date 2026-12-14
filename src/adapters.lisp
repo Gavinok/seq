@@ -302,8 +302,49 @@ elements of each result in turn."
                    (%do-fold (y (iter (funcall f x))) (funcall k y)))))))))
 
 (defun flatten (it)
-  "Flatten one level: IT's elements must themselves be iterables."
-  (flat-map #'identity it))
+  "The non-NIL leaves of a tree of conses, in order, like ALEXANDRIA:FLATTEN:
+only conses are descended (dotted cdrs included), NIL is dropped, and any other
+atom, strings and vectors included, is a leaf.  A list IT is the tree itself;
+any other iterable is flattened lazily, element by element, so IT may be
+infinite.  To flatten one level of arbitrary iterables, use (FLAT-MAP #'IDENTITY IT)."
+  (if (null it)
+      (empty)
+      (%flatten (iter (if (listp it) (list it) it)))))
+
+(defun %flatten (src)
+  (make-iterator
+   :sources (list src)
+   :next (lambda ()
+           (%with-next (nx src)
+             (let ((stack '()))         ; subtrees still to visit, leftmost first
+               (lambda ()
+                 (loop
+                   (let ((node (if stack
+                                   (pop stack)
+                                   (multiple-value-bind (x ok) (funcall nx)
+                                     (unless ok (return (values nil nil)))
+                                     x))))
+                     ;; Walk down the leftmost path, saving each cdr for later.
+                     (loop while (consp node)
+                           do (when (cdr node) (push (cdr node) stack))
+                              (setf node (car node)))
+                     (when node (return (values node t)))))))))
+   :fold (lambda ()
+           (let ((fd (open-fold src)))
+             (lambda (k)
+               (declare (function k))
+               (labels ((walk (node)
+                          ;; Recurse on cars, loop on cdrs: depth is the
+                          ;; tree's nesting, not its length.
+                          (loop while (consp node)
+                                do (walk (car node))
+                                   (setf node (cdr node)))
+                          (when node (funcall k node))))
+                 (%with-fold (x fd) (walk x))))))
+   :size-hint (lambda ()
+                (multiple-value-bind (lo hi) (size-hint src)
+                  (declare (ignore lo))
+                  (if (eql hi 0) (values 0 0) (values 0 nil))))))
 
 (defun tap (f it)
   "Lazily call F on each element as it passes through, for side effects."
