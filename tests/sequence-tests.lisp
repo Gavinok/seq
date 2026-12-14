@@ -140,7 +140,7 @@
     (is (= 2 (count-if #'evenp (it:range 10) :start 2 :end 5)))
     (is (= 10 (count-if #'evenp (inexact 20))))))
 
-(test early-exit-leaves-iterator-unchanged
+(test early-exit-leaves-seq-unchanged
   (dotimes (round 3)
     (let ((i (it:range 10)))
       (is (eql 3 (position 3 i)))
@@ -355,7 +355,7 @@
 
 ;;; Re-iteration: the same seq through several cl: functions
 
-(test same-iterator-used-repeatedly
+(test same-seq-used-repeatedly
   (dotimes (round 2)
     (let ((i (it:range 10)))
       (is (eql 4 (find 4 i)))

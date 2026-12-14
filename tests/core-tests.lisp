@@ -1,8 +1,8 @@
 (in-package #:seq/tests)
-(def-suite iterator-tests :in seq)
-(in-suite iterator-tests)
+(def-suite core-tests :in seq)
+(in-suite core-tests)
 
-(defun counter-iterator (n &key fold single-pass)
+(defun counter-seq (n &key fold single-pass)
   "0..N-1 built directly on the protocol: a :next opener, and a :fold opener when FOLD."
   (it:make-seq
    :next (lambda () (let ((i 0)) (lambda () (if (< i n) (values (prog1 i (incf i)) t) (values nil nil)))))
@@ -11,11 +11,11 @@
                            (lambda (k) (loop while (< i n) do (let ((x i)) (incf i) (funcall k x)))))))
    :single-pass single-pass))
 
-(test make-iterator-contract
-  (check-iterable (lambda () (counter-iterator 5)) '(0 1 2 3 4))
-  (check-iterable (lambda () (counter-iterator 5 :fold t)) '(0 1 2 3 4))
-  (check-iterable (lambda () (counter-iterator 0)) '())
-  (check-iterable (lambda () (counter-iterator 4 :single-pass t)) '(0 1 2 3) :single-pass t)
+(test make-seq-contract
+  (check-iterable (lambda () (counter-seq 5)) '(0 1 2 3 4))
+  (check-iterable (lambda () (counter-seq 5 :fold t)) '(0 1 2 3 4))
+  (check-iterable (lambda () (counter-seq 0)) '())
+  (check-iterable (lambda () (counter-seq 4 :single-pass t)) '(0 1 2 3) :single-pass t)
   (signals type-error (it:make-seq :next 3))
   (signals error (it:make-seq)))
 
@@ -37,7 +37,7 @@
     (is (equal '(:next :fold) log))))
 
 (test single-pass-error-on-second-open
-  (let ((x (counter-iterator 3 :single-pass t)))
+  (let ((x (counter-seq 3 :single-pass t)))
     (is (equal '(0 1 2) (it:collect x)))
     (signals it:single-pass-error (it:open-next x))
     (signals it:single-pass-error (it:open-fold x))
@@ -48,7 +48,7 @@
         (is (search "collect it first" (princ-to-string e)))))))
 
 (test single-pass-propagates-through-adapters
-  (let ((m (it:fmap #'1+ (counter-iterator 3 :single-pass t))))
+  (let ((m (it:fmap #'1+ (counter-seq 3 :single-pass t))))
     (is (equal '(1 2 3) (it:collect m)))
     (signals it:single-pass-error (it:collect m))))
 
@@ -68,7 +68,7 @@
     (let ((it:*print-preview* nil))
       (is (search "seq ..." (string-downcase (prin1-to-string (it:range 3))))))
     ;; single-pass seqs are not read by printing
-    (let ((x (counter-iterator 3 :single-pass t)))
+    (let ((x (counter-seq 3 :single-pass t)))
       (is (search "single-pass" (pr x)))
       (is (equal '(0 1 2) (it:collect x)))
       (is (search "spent" (pr x))))
@@ -79,15 +79,15 @@
     ;; preview has no time limit and is off by default)
     #+sbcl (is (search "preview timed out" (pr (it:filter (constantly nil) (it:range)))))))
 
-(test iterator-is-a-sequence
-  #+sbcl (is (typep (counter-iterator 1) 'sequence))
-  (is (it:seqp (counter-iterator 1)))
+(test seq-is-a-sequence
+  #+sbcl (is (typep (counter-seq 1) 'sequence))
+  (is (it:seqp (counter-seq 1)))
   (is (not (it:seqp '(1))))
-  (is (eq 'it:seq (type-of (it:seq (counter-iterator 1)))))
-  (let ((x (counter-iterator 1))) (is (eq x (it:seq x)))))
+  (is (eq 'it:seq (type-of (it:seq (counter-seq 1)))))
+  (let ((x (counter-seq 1))) (is (eq x (it:seq x)))))
 
 (test default-size-hint
-  (is (equal '(0 nil) (hint (counter-iterator 3))))
+  (is (equal '(0 nil) (hint (counter-seq 3))))
   (is (equal '(2 2) (hint (it:make-seq :next (lambda () (lambda () (values nil nil)))
                                             :size-hint (lambda () (values 2 2))))))
   (signals type-error (it:size-hint '(1 2))))

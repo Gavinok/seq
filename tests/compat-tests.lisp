@@ -44,7 +44,7 @@
         (unless (or (eq r1 :undefined) (same-outcome r1 r2))
           (push (list form kind data :cl r1 :seq r2) *compat-bad*))))))
 
-(defun compat-run-iter (form cl-fn it-fn &key (kinds '(:list :vector :string :fill-pointer)))
+(defun compat-run-seq (form cl-fn it-fn &key (kinds '(:list :vector :string :fill-pointer)))
   "Like COMPAT-RUN, but IT-FN gets a seq over the sample, and the cases in
 which CL signals are skipped."
   (dolist (data *samples*)
@@ -68,8 +68,8 @@ which CL signals are skipped."
                                                            it:count it:count-if it:count-if-not))
                                 ,form)))
      ,@(when iter
-         `((compat-run-iter ',form (lambda (xs) ,(cl-twin form)) (lambda (xs) ,form))
-           (compat-run-iter ',form (lambda (xs) ,(cl-twin form))
+         `((compat-run-seq ',form (lambda (xs) ,(cl-twin form)) (lambda (xs) ,form))
+           (compat-run-seq ',form (lambda (xs) ,(cl-twin form))
                             (lambda (xs) ,(subst '(it:seq xs) 'xs form)))))))
 
 (defmacro compat-grid (head args &rest keyword-values)

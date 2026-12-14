@@ -35,7 +35,7 @@ Load with ASDF or place in `~/common-lisp/` / `ql:*local-project-directories*` a
   (:local-nicknames (#:it #:seq)))
 ```
 
-Examples below assume `it:` as the nickname. Adapters take the iterable last, and every function accepts anything `it:seq` understands: lists, vectors, strings, hash tables, streams (`lines`/`chars`), sequences, and seqs.
+Examples below assume `it:` as the nickname. Adapters take the iterable last. An *iterable* (a seq designator, in CLHS terms) is anything `it:seq` accepts: lists, vectors, strings, hash tables, streams (`lines`/`chars`), sequences, and seqs.
 
 ## Quick Tour
 

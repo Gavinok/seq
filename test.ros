@@ -6,7 +6,7 @@ exec ros -Q -- $0 "$@"
 ;;;; Run the test suite:   ./test.ros            core + cl: integration
 ;;;;                       ros -L ecl test.ros   on another Lisp installed with roswell
 ;;;;                       ./test.ros --conc     also the ../conc integration
-;;;;                       ./test.ros --suite iterator-tests [--suite ...]
+;;;;                       ./test.ros --suite core-tests [--suite ...]
 ;;;;                                             only the named suites (all of seq still compiles)
 ;;;; Exits non-zero on test failure or on a full WARNING while compiling seq.
 (progn

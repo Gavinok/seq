@@ -2,7 +2,7 @@
 
 Lazy, Rust/Clojure-style seqs for Common Lisp that are also CL sequences. This is the
 design contract for contributors; user documentation is in `README.md`, and the exact
-seq protocol is in the header of `src/iterator.lisp` (read it before writing a
+seq protocol is in the header of `src/core.lisp` (read it before writing a
 source or adapter).
 
 ## Model: re-iterable recipes plus cursors

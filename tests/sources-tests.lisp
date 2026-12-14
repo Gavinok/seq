@@ -122,7 +122,7 @@
   (check-iterable (lambda () (it:chars (make-string-input-stream "abcd")))
                   '(#\a #\b #\c #\d) :single-pass t))
 
-(test iter-list
+(test seq-list
   (is (equal '(1 2 3) (it:collect (it:seq '(1 2 3)))))
   (is (null (it:collect (it:seq nil))))
   (is (equal '(3 3) (hint (it:seq '(1 2 3)))))
@@ -131,7 +131,7 @@
   (check-iterable (lambda () (it:seq '(0 1 2 3 4 5))) '(0 1 2 3 4 5))
   (check-iterable (lambda () (it:seq nil)) '()))
 
-(test iter-vector
+(test seq-vector
   (dolist (v (list (vector 1 2 3) "abc" (coerce "abc" 'simple-base-string)
                    (make-array 3 :element-type '(unsigned-byte 8) :initial-contents '(1 2 3))
                    (make-array 3 :initial-contents '(1 2 3) :adjustable t)
@@ -156,7 +156,7 @@
     (is (equal '(1 2 3) (it:collect x)))
     (is (equal '(3 3) (hint x)))))
 
-(test iter-hash-table
+(test seq-hash-table
   (let ((h (make-hash-table)))
     (setf (gethash :a h) 1 (gethash :b h) 2)
     (is (equal '((:a . 1) (:b . 2))
@@ -186,7 +186,7 @@
           (lambda (seq st) (declare (ignore seq)) st)
           nil nil nil))
 
-(test iter-generic-sequence
+(test seq-generic-sequence
   (let ((c (it:cursor (make-instance 'counter-seq :n 5))))
     (is (equal '(5 5) (hint c)))
     (is (eql 0 (it:next c)))
@@ -196,5 +196,5 @@
   (check-iterable (lambda () (it:seq (make-instance 'counter-seq :n 6))) '(0 1 2 3 4 5))
   (is (null (it:collect (it:seq (make-instance 'counter-seq :n 0)))))))
 
-(test iter-identity
+(test seq-identity
   (let* ((r (it:range 3)) (same (eq r (it:seq r)))) (is-true same)))

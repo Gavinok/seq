@@ -176,7 +176,7 @@ seq signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
 
 ;;; Lazy edits: remove, delete, substitute
 
-(defun edit-iterator (it pred start end count new removep)
+(defun edit-seq (it pred start end count new removep)
   "Lazy seq over IT where elements at indices [START, END) matching PRED are
 dropped (REMOVEP) or replaced by NEW, at most COUNT of them."
   (declare (function pred))
@@ -200,7 +200,7 @@ dropped (REMOVEP) or replaced by NEW, at most COUNT of them."
 vector of all remaining elements and its result is wrapped in a seq."
   (if (and from-end count)
       (seq (funcall (the function fallback) (vector-of it)))
-      (edit-iterator it pred start end count new removep)))
+      (edit-seq it pred start end count new removep)))
 
 (defun test-keys (test test-not key)
   (nconc (and test (list :test test)) (and test-not (list :test-not test-not))

@@ -155,7 +155,7 @@ UNFOLD, or make-seq with a :next opener."
                          (let ((n (ignore-errors (list-length l))))
                            (if n (values n n) (values 0 nil))))))
 
-(defmacro %vector-iter (v type)
+(defmacro %vector-seq (v type)
   `(let ((vec ,v))
      (declare (type ,type vec))
      (%stepper ((i 0) (n (length vec)))
@@ -169,14 +169,14 @@ UNFOLD, or make-seq with a :next opener."
   "Iterate a vector (its length is read when each traversal starts); simple
 vectors and strings have specialised fast paths.  Exact size hint."
   (typecase v
-    (simple-vector (%vector-iter v simple-vector))
-    ((simple-array character (*)) (%vector-iter v (simple-array character (*))))
-    ((simple-array (unsigned-byte 8) (*)) (%vector-iter v (simple-array (unsigned-byte 8) (*))))
+    (simple-vector (%vector-seq v simple-vector))
+    ((simple-array character (*)) (%vector-seq v (simple-array character (*))))
+    ((simple-array (unsigned-byte 8) (*)) (%vector-seq v (simple-array (unsigned-byte 8) (*))))
     ;; Not a TYPECASE clause: where BASE-CHAR is CHARACTER (CCL) it would be
     ;; shadowed by the clause above, which is a compiler warning there.
     (t (if (typep v 'simple-base-string)
-           (%vector-iter v simple-base-string)
-           (%generic (%vector-iter v vector))))))
+           (%vector-seq v simple-base-string)
+           (%generic (%vector-seq v vector))))))
 
 (defmethod seq ((h hash-table))
   "Iterate a hash table as (key . value) conses.  Each traversal snapshots the

@@ -38,7 +38,7 @@
 
 ;;; seq on channels
 
-(test iter-channel-methods
+(test seq-channel-methods
   (let ((it (it:seq (filled-channel '(1 2 3 4)))))
     (is (typep it 'it:seq))
     (is (equal '(1 2 3 4) (it:collect it)))

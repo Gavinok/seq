@@ -5,7 +5,7 @@
   :serial t
   :pathname "src/"
   :components ((:file "package")
-               (:file "iterator")
+               (:file "core")
                (:file "sources")
                (:file "adapters")
                (:file "consumers")
@@ -19,7 +19,7 @@
   :pathname "tests/"
   :components ((:file "package")
                (:file "helpers")
-               (:file "iterator-tests")
+               (:file "core-tests")
                (:file "sources-tests")
                (:file "adapters-tests")
                (:file "consumers-tests")

@@ -38,13 +38,13 @@
      (is (fusedp ',form) "~S was not fused" ',form)
      fused))
 
-(defvar *iterators-made* 0)
+(defvar *seqs-made* 0)
 (defmethod initialize-instance :after ((i it:seq) &key)
-  (incf *iterators-made*))
+  (incf *seqs-made*))
 
 (defmacro allocations (form)
   "Number of seqs FORM allocates."
-  `(let ((before *iterators-made*)) ,form (- *iterators-made* before)))
+  `(let ((before *seqs-made*)) ,form (- *seqs-made* before)))
 
 (defun fusedp (form)
   "True when the consumer compiler macro rewrites FORM."
