@@ -280,12 +280,14 @@
 (defun build-core (here core)
   (let ((script (merge-pathnames "make-core.lisp" core)))
     (with-open-file (s script :direction :output :if-exists :supersede)
-      (format s "(unless (find-package :ql) (load (merge-pathnames \"quicklisp/setup.lisp\" (user-homedir-pathname))))~%~
-                 (asdf:initialize-source-registry '(:source-registry (:directory ~s) :inherit-configuration))~%~
+      ;; No Quicklisp in the child: it finds SERIES through the source registry.
+      (format s "(require :asdf)~%~
+                 (asdf:initialize-source-registry '(:source-registry (:directory ~s) (:tree ~s) :inherit-configuration))~%~
                  (asdf:load-asd ~s)~%~
                  (load ~s)~%~
                  (sb-ext:save-lisp-and-die ~s)~%"
-              (namestring here) (namestring (merge-pathnames "seq.asd" here))
+              (namestring here) (namestring (asdf:system-source-directory "series"))
+              (namestring (merge-pathnames "seq.asd" here))
               (namestring (merge-pathnames "bench/load-compare.lisp" here)) (namestring core)))
     (multiple-value-bind (out err code)
         (uiop:run-program (list (namestring sb-ext:*runtime-pathname*) "--dynamic-space-size" "4096"

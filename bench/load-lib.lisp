@@ -1,6 +1,7 @@
 ;;; Loaded by `./bench.ros lib` after seq.asd is registered.
 (asdf:load-system :seq)
 (let ((dir (directory-namestring *load-truename*)))
+  (ensure-directories-exist (merge-pathnames "fasl/" dir))
   (flet ((ld (f)
            (load (compile-file (merge-pathnames (concatenate 'string f ".lisp") dir)
                                :output-file (merge-pathnames (concatenate 'string "fasl/" f ".fasl") dir)))))
