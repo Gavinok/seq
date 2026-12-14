@@ -132,6 +132,17 @@ fusable sources become runtime iterators with a list/simple-vector fast path."
             (funcall (first (gethash (car recognized) *fusion-sources*)) done (cdr recognized)))
           (expand-unknown form done t))))
 
+  (defparameter *fusion-array-types*
+    '((simple-array (unsigned-byte 8) (*))
+      (simple-array double-float (*))
+      (simple-array fixnum (*))
+      (simple-array character (*)))
+    "Specialized array types that sources walk in place (besides lists and simple-vectors).")
+
+  (defun empty-array (type)
+    "A zero-length array of the simple-array TYPE, standing in for a value of another type."
+    (make-array 0 :element-type (second type)))
+
   (defun expand-unknown (form done fast-paths)
     "Source for an arbitrary FORM.  With FAST-PATHS, lists and simple-vectors are
 walked in place; everything else is pulled through (OPEN-NEXT (ITER FORM))."
@@ -142,20 +153,32 @@ walked in place; everything else is pulled through (OPEN-NEXT (ITER FORM))."
             (progn (fusion-defer nx `(locally (declare (notinline open-next)) (open-next (iter ,v))) 'function)
                    (values `((,v ,form)) nil (pull)))
             (let ((cur (gensym "CUR")) (vec (gensym "VEC"))
-                  (n (gensym "N")) (i (gensym "I")))
+                  (n (gensym "N")) (i (gensym "I"))
+                  ;; (type vec n i) for each specialized array type walked in place
+                  (extra (loop for type in *fusion-array-types*
+                               collect (list type (gensym "AV") (gensym "AN") (gensym "AI")))))
               ;; T, not LIST: a dotted tail must reach the TYPE-ERROR clause below
               ;; rather than be trusted as a list (CCL does not check SETQ types).
               (fusion-defer cur `(if (listp ,v) ,v nil) t)
               (fusion-defer vec `(if (simple-vector-p ,v) ,v #()) 'simple-vector)
               (fusion-defer n `(length ,vec) 'fixnum)
               (fusion-defer i 0 'fixnum)
+              (loop for (type av an ai) in extra
+                    do (fusion-defer av `(if (typep ,v ',type) ,v (load-time-value (empty-array ',type))) type)
+                       (fusion-defer an `(length ,av) 'fixnum)
+                       (fusion-defer ai 0 'fixnum))
               (fusion-defer nx `(#+clasp %opaque #-clasp progn
-                                 (if (or (listp ,v) (simple-vector-p ,v)) nil (locally (declare (notinline open-next)) (open-next (iter ,v)))))
+                                 (if (or (listp ,v) (simple-vector-p ,v)
+                                         ,@(loop for (type) in extra collect `(typep ,v ',type)))
+                                     nil
+                                     (locally (declare (notinline open-next)) (open-next (iter ,v)))))
                             '(or null function))
               (values `((,v ,form)) nil
                       `(cond ((consp ,cur) (prog1 (car ,cur) (setq ,cur (cdr ,cur))))
                              (,cur (error 'type-error :datum ,cur :expected-type 'list))
                              ((< ,i ,n) (prog1 (svref ,vec ,i) (setq ,i (1+ ,i))))
+                             ,@(loop for (nil av an ai) in extra
+                                     collect `((< ,ai ,an) (prog1 (aref ,av ,ai) (setq ,ai (1+ ,ai)))))
                              (,nx ,(pull))
                              (t (go ,done))))))))))
 

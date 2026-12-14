@@ -107,10 +107,19 @@
     ;; non-fixnum range arguments fall back to one runtime iterator
     (is (= 1 (allocations (it:size (it:take 2 (it:range 0 (expt 10 20)))))))
     (is (= 1 (allocations (it:size (it:fmap #'1+ (it:range 0 3.5))))))
-    ;; an unknown value that is not a list or simple-vector costs one iterator
-    (let ((s "abc") (it (it:range 3)))
+    ;; an unknown value that is not a list or a specialized simple array costs one iterator
+    (let ((s (make-array 3 :adjustable t :initial-contents "abc")) (it (it:range 3)))
       (is (= 1 (allocations (it:collect (it:fmap #'char-upcase s)))))
-      (is (= 0 (allocations (it:collect (it:fmap #'1+ it))))))))
+      (is (= 0 (allocations (it:collect (it:fmap #'1+ it))))))
+    ;; strings and specialized simple arrays are walked in place
+    (let ((str (copy-seq "abc"))
+          (u8 (make-array 3 :element-type '(unsigned-byte 8) :initial-element 1))
+          (df (make-array 3 :element-type 'double-float :initial-element 1d0))
+          (fx (make-array 3 :element-type 'fixnum :initial-element 1)))
+      (is (= 0 (allocations (it:count-if #'alpha-char-p (it:iter str)))))
+      (is (= 0 (allocations (it:count-if #'plusp (it:iter u8)))))
+      (is (= 0 (allocations (it:count-if #'plusp (it:iter df)))))
+      (is (= 0 (allocations (it:count-if #'plusp (it:iter fx))))))))
 
 ;;; Equivalence
 
@@ -655,3 +664,21 @@
       (it:do-iter (x (it:take 4 (it:filter #'evenp (it:range))))
         (push x acc))
       (is (equal acc '(6 4 2 0))))))
+
+(test specialized-arrays-fuse-correctly
+  "Fused chains over specialized arrays give the same results as over lists."
+  (let* ((list '(1 2 3 4 5 6))
+         (arrays (list (make-array 6 :element-type '(unsigned-byte 8) :initial-contents list)
+                       (make-array 6 :element-type 'fixnum :initial-contents list)
+                       (make-array 6 :element-type 'double-float :initial-contents (mapcar #'float list 
+                                                                                           (make-list 6 :initial-element 1d0)))
+                       (coerce '(#\a #\b #\c) '(simple-array character (*))))))
+    (is (= 21 (it:sum (it:iter (first arrays)))))
+    (is (= 21 (it:sum (it:iter (second arrays)))))
+    (is (= 21d0 (it:sum (it:iter (third arrays)))))
+    (is (equal '(3 4) (it:collect (it:take 2 (it:filter (lambda (x) (> x 2)) (it:iter (second arrays)))))))
+    (is (= 3 (it:count-if #'alpha-char-p (it:iter (fourth arrays)))))
+    (is (equal '(#\A #\B #\C) (it:collect (it:fmap #'char-upcase (fourth arrays)))))
+    ;; zero-length and mixed-type arguments
+    (is (= 0 (it:sum (it:iter (make-array 0 :element-type 'double-float)))))
+    (is (equal '(1 2 3 4 5 6) (it:collect (it:chain (it:iter (first arrays)) nil))))))
