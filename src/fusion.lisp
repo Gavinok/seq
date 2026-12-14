@@ -16,7 +16,16 @@
 ;;;;   FUSION-EXPAND-DO-ITER        the DO-ITER expansion
 ;;;; A consumer applied to a bare, unrecognized form such as (sum xs) is not fused:
 ;;;; the dynamic tier's FOLD path is at least as fast there.
+;;;;
+;;;; Templates use SETF, never SETQ, to assign several variables: ABCL's compiler
+;;;; rejects a multi-pair SETQ that comes from a compiler-macro expansion.
 (in-package #:seq)
+
+;;; Clasp 2.6's compiler crashes (BIR verification) when constant folding deletes the
+;;; slow branch of a fused loop, e.g. (find-if #'evenp (range 10)).  Hide the fast-path
+;;; guard's value from it.  Other Lisps fold freely.
+#+clasp (declaim (notinline %opaque))
+#+clasp (defun %opaque (x) x)
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defvar *fusion-sources* (make-hash-table :test 'eq)
@@ -134,14 +143,18 @@ walked in place; everything else is pulled through (OPEN-NEXT (ITER FORM))."
                    (values `((,v ,form)) nil (pull)))
             (let ((cur (gensym "CUR")) (vec (gensym "VEC"))
                   (n (gensym "N")) (i (gensym "I")))
-              (fusion-defer cur `(if (listp ,v) ,v nil) 'list)
+              ;; T, not LIST: a dotted tail must reach the TYPE-ERROR clause below
+              ;; rather than be trusted as a list (CCL does not check SETQ types).
+              (fusion-defer cur `(if (listp ,v) ,v nil) t)
               (fusion-defer vec `(if (simple-vector-p ,v) ,v #()) 'simple-vector)
               (fusion-defer n `(length ,vec) 'fixnum)
               (fusion-defer i 0 'fixnum)
-              (fusion-defer nx `(if (or (listp ,v) (simple-vector-p ,v)) nil (locally (declare (notinline open-next)) (open-next (iter ,v))))
+              (fusion-defer nx `(#+clasp %opaque #-clasp progn
+                                 (if (or (listp ,v) (simple-vector-p ,v)) nil (locally (declare (notinline open-next)) (open-next (iter ,v)))))
                             '(or null function))
               (values `((,v ,form)) nil
-                      `(cond (,cur (prog1 (car ,cur) (setq ,cur (cdr ,cur))))
+                      `(cond ((consp ,cur) (prog1 (car ,cur) (setq ,cur (cdr ,cur))))
+                             (,cur (error 'type-error :datum ,cur :expected-type 'list))
                              ((< ,i ,n) (prog1 (svref ,vec ,i) (setq ,i (1+ ,i))))
                              (,nx ,(pull))
                              (t (go ,done))))))))))
@@ -188,7 +201,8 @@ same protocol.  Use only TAGBODY/GO-style control flow in NEXT-FORM."
                (nx (gensym "NX")) (x (gensym "X")) (ok (gensym "OK"))
                (cmp (if (plusp step) '< '>))
                (infinite (null end)))
-          (fusion-defer nx `(if ,(if infinite
+          (fusion-defer nx `(#+clasp %opaque #-clasp progn
+                             (if ,(if infinite
                                      ;; The start must be 2^50 steps away from the fixnum
                                      ;; limit, so that I + STEP cannot overflow in practice
                                      ;; (a check in the loop costs up to 2x).
@@ -200,7 +214,7 @@ same protocol.  Use only TAGBODY/GO-style control flow in NEXT-FORM."
                                      `(and (typep ,a 'fixnum) (typep ,e 'fixnum)
                                            (typep (+ ,e ,step) 'fixnum)))
                                 nil
-                                (locally (declare (notinline open-next)) (open-next (range ,a ,e ,step))))
+                                (locally (declare (notinline open-next)) (open-next (range ,a ,e ,step)))))
                         '(or null function))
           (fusion-defer i `(if ,nx 0 (if (typep ,a 'fixnum) ,a 0)) 'fixnum)
           (unless infinite
@@ -610,7 +624,7 @@ holding :INITIAL-VALUE, or NIL)."
                               (let ((,x ,n))
                                 (if ,have
                                     (setq ,acc ,(funcall call acc (funcall key x)))
-                                    (setq ,acc ,(funcall key x) ,have t)))
+                                    (setf ,acc ,(funcall key x) ,have t)))
                               (go ,top) ,done)
                            (if ,have ,acc ,(funcall call)))))))))))
 
@@ -646,7 +660,7 @@ holding :INITIAL-VALUE, or NIL)."
                                `(progn (tagbody ,top
                                           (let ((,x ,n))
                                             (when (= ,i ,len)
-                                              (setq ,len (* 2 ,len)
+                                              (setf ,len (* 2 ,len)
                                                     ,v (replace (make-array ,len) ,v)))
                                             (setf (svref ,v ,i) ,x)
                                             (setq ,i (1+ ,i)))
@@ -682,9 +696,9 @@ constant non-numbers do not make the compiler emit type-conflict warnings)."
                                              (declare (type (signed-byte 64) ,r))
                                              (if (typep ,r 'fixnum)
                                                  (setq ,fa ,r)
-                                                 (setq ,acc (+ ,acc ,r) ,fa 0))
+                                                 (setf ,acc (+ ,acc ,r) ,fa 0))
                                              (go ,top))
-                                           (setq ,acc (%sum-add (+ ,acc ,fa) ,x) ,fa 0)))
+                                           (setf ,acc (%sum-add (+ ,acc ,fa) ,x) ,fa 0)))
                                    ,slow
                                      (let ((,x ,(subst slow top n))) (setq ,acc (%sum-add ,acc ,x)))
                                      (go ,slow)
@@ -749,9 +763,9 @@ Returns NIL (decline) for keywords that cannot be fused."
                                   (ignorable ,found ,i) ,@decls ,@(getf plan :decls))
                          :body (fuse-body (n top done)
                                  (ecase kind
-                                   (:find (loop-form n top done `(setq ,res ,x ,found t)
+                                   (:find (loop-form n top done `(setf ,res ,x ,found t)
                                                      `(values ,res ,found)))
-                                   (:position (loop-form n top done `(setq ,res ,i ,found t)
+                                   (:position (loop-form n top done `(setf ,res ,i ,found t)
                                                          `(and ,found ,(if ss `(+ ,res ,ss) res))))
                                    (:count (loop-form n top done `(setq ,res (1+ ,res)) res))))))))))))
 
@@ -812,7 +826,7 @@ Returns NIL (decline) for keywords that cannot be fused."
                                       (let* ((,x ,n) (,kx ,x))
                                         (setq ,kx ,(funcall call kx))
                                         (when (or (not ,found) (,better ,kx ,bk))
-                                          (setq ,best ,x ,bk ,kx ,found t)))
+                                          (setf ,best ,x ,bk ,kx ,found t)))
                                       (go ,top) ,done)
                                    (if ,found (values ,best t) (values nil nil))))))))))
 
@@ -824,7 +838,7 @@ Returns NIL (decline) for keywords that cannot be fused."
     (fuse-loop it :pre `((,res nil) (,found nil))
                   :body (fuse-body (n top done)
                           `(progn (tagbody ,top
-                                     (let ((,x ,n)) (setq ,res ,x ,found t))
+                                     (let ((,x ,n)) (setf ,res ,x ,found t))
                                      (go ,top) ,done)
                                   (if ,found (values ,res t) (values nil nil)))))))
 
@@ -837,7 +851,7 @@ Returns NIL (decline) for keywords that cannot be fused."
                   :body (fuse-body (n top done)
                           `(progn (tagbody ,top
                                      (let ((,x ,n))
-                                       (when (eql ,c 0) (setq ,res ,x ,found t) (go ,done))
+                                       (when (eql ,c 0) (setf ,res ,x ,found t) (go ,done))
                                        (setq ,c (1- ,c)))
                                      (go ,top) ,done)
                                   (values ,res ,found))))))

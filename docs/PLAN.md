@@ -107,8 +107,10 @@ consumer (including the renamed ones), `do-iter` and `send-all`.
 
 - `./test.ros` runs every suite and fails on test failures **and** on full compiler
   `WARNING`s. `./test.ros --conc` adds `../conc`; `--suite NAME` runs one suite.
-- The core is portable (no `sb-` symbols outside `#+sbcl`); `tests/run-portable.lisp` runs the
-  portable suites on e.g. ECL. Only `sequence.lisp` and its tests are SBCL-only.
+- The core is portable (no `sb-` symbols outside `#+sbcl`); `ros -L <impl> test.ros` or
+  `tests/run-portable.lisp` runs the portable suites elsewhere. Only `sequence.lisp` and its
+  tests are SBCL-only. `.github/workflows/ci.yml` runs SBCL, CCL, ECL, ABCL (Roswell) and
+  Clasp (its container image). Fusion templates use `setf`, not multi-pair `setq` (ABCL).
 - Tests cover: infinite sources (laziness, via `counting`), early exit then continued
   `next`, exhaustion staying exhausted, size hints, and single-pass errors (directly,
   through adapters and through `cl:` functions). Use `check-iterable` (finite) /

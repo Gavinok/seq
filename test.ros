@@ -4,6 +4,7 @@
 exec ros -Q -- $0 "$@"
 |#
 ;;;; Run the test suite:   ./test.ros            core + cl: integration
+;;;;                       ros -L ecl test.ros   on another Lisp installed with roswell
 ;;;;                       ./test.ros --conc     also the ../conc integration
 ;;;;                       ./test.ros --suite iterator-tests [--suite ...]
 ;;;;                                             only the named suites (all of seq still compiles)
@@ -11,7 +12,10 @@ exec ros -Q -- $0 "$@"
 (progn
   (ros:ensure-asdf)
   (unless (find-package :ql) (ros:quicklisp))
-  (ql:quickload :fiveam :silent t))
+  (ql:quickload :fiveam :silent t)
+  ;; fiveam's default wraps test bodies in EVAL, which is an interpreter on some
+  ;; Lisps (ECL) and so skips the compiler macros that fusion relies on.
+  (setf (symbol-value (find-symbol "*DEFAULT-TEST-COMPILATION-TIME*" :fiveam)) :run-time))
 
 (defun main (&rest argv)
   (let* ((here (directory-namestring *load-truename*))
@@ -43,4 +47,6 @@ exec ros -Q -- $0 "$@"
                     (every #'identity results))
                   (uiop:symbol-call :seq/tests :run-all))))
       (when warned (format *error-output* "~&Compilation produced warnings.~%"))
+      ;; CI also requires this line: ABCL can die in a JVM thread and still exit 0.
+      (when (and ok (not warned)) (format t "~&seq-tests: ok~%"))
       (uiop:quit (if (and ok (not warned)) 0 1)))))

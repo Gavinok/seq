@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Each job must print "seq-tests: ok": ABCL can die in a JVM thread and still exit 0.
+
+jobs:
+  roswell:
+    name: ${{ matrix.lisp }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # sbcl-bin runs everything, including the cl: integration (SBCL-only);
+        # the others run the portable core.
+        lisp: [sbcl-bin, ccl-bin, abcl, ecl]
+    env:
+      LISP: ${{ matrix.lisp }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.roswell
+          key: roswell-${{ runner.os }}-${{ matrix.lisp }}-v1
+      - name: Install Roswell and ${{ matrix.lisp }}
+        run: curl -fsSL https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
+      - name: Test
+        run: |
+          ros test.ros 2>&1 | tee test.log
+          grep -qx 'seq-tests: ok' test.log
+
+  clasp:
+    name: clasp
+    runs-on: ubuntu-latest
+    container: ghcr.io/clasp-developers/clasp:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        shell: bash
+        # The image's Quicklisp and init file live in /root; Actions sets HOME elsewhere.
+        run: |
+          set -o pipefail
+          HOME=/root clasp --non-interactive --load tests/run-portable.lisp 2>&1 | tee test.log
+          grep -qx 'seq-tests: ok' test.log

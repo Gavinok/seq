@@ -11,4 +11,6 @@
 (ql:quickload '(:fiveam :seq) :silent t)
 (setf (symbol-value (find-symbol "*DEFAULT-TEST-COMPILATION-TIME*" :fiveam)) :run-time)
 (asdf:load-system :seq/tests :force '(:seq/tests))
-(uiop:quit (if (uiop:symbol-call :seq/tests :run-all) 0 1))
+(if (uiop:symbol-call :seq/tests :run-all)
+    (progn (format t "~&seq-tests: ok~%") (uiop:quit 0))
+    (uiop:quit 1))

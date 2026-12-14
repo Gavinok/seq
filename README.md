@@ -10,9 +10,11 @@ Lazy, Rust-style iterators for Common Lisp that are also real CL sequences.
 - `cl:reduce`, `cl:find-if`, `cl:remove-if`, `cl:map`, `loop … being the elements of` etc. work on iterators.
 - Infinite sources are fine: everything is lazy and pulls only what is needed.
 
-Portable Common Lisp with no dependencies; tested on SBCL 2.6.11 and ECL 26.5. The `cl:`
+Portable Common Lisp with no dependencies; CI tests SBCL, CCL, ECL, ABCL and Clasp. The `cl:`
 integration (iterators as `cl:sequence`s) needs SBCL's extensible sequences (`sb-sequence`)
 and is only loaded on SBCL. Elsewhere, use the `seq:` functions, which accept any iterable.
+(ABCL and Clasp have extensible sequences too, but their protocols lack several generics and
+some `cl:` functions there take the length first, so `cl:find` on an infinite iterator would hang.)
 
 ## Install and load
 
@@ -358,7 +360,8 @@ exact hint everything works. `equal`/`equalp` compare iterators by identity.
 ./test.ros               # all suites; fails on test failure or compiler WARNING
 ./test.ros --conc        # also the ../conc integration
 ./test.ros --suite adapters-tests   # only the named suite(s)
-ecl --norc --load tests/run-portable.lisp   # the portable suites on another Lisp (needs Quicklisp)
+ros -L ccl-bin test.ros  # the same on another Lisp installed with Roswell
+ecl --norc --load tests/run-portable.lisp   # or without Roswell (needs Quicklisp)
 
 ./bench.ros lib          # library vs hand loops (N = 10M); ./bench.ros lib 1000000 for a quick run
 ```

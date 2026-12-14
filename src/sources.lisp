@@ -171,9 +171,12 @@ vectors and strings have specialised fast paths.  Exact size hint."
   (typecase v
     (simple-vector (%vector-iter v simple-vector))
     ((simple-array character (*)) (%vector-iter v (simple-array character (*))))
-    (simple-base-string (%vector-iter v simple-base-string))
     ((simple-array (unsigned-byte 8) (*)) (%vector-iter v (simple-array (unsigned-byte 8) (*))))
-    (t (%generic (%vector-iter v vector)))))
+    ;; Not a TYPECASE clause: where BASE-CHAR is CHARACTER (CCL) it would be
+    ;; shadowed by the clause above, which is a compiler warning there.
+    (t (if (typep v 'simple-base-string)
+           (%vector-iter v simple-base-string)
+           (%generic (%vector-iter v vector))))))
 
 (defmethod iter ((h hash-table))
   "Iterate a hash table as (key . value) conses.  Each traversal snapshots the
