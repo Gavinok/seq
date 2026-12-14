@@ -214,6 +214,12 @@
     (replace v string)
     v))
 
+(defun u8-array-p (g)
+  "True when G's element type is (unsigned-byte 8).  ARRAY-ELEMENT-TYPE may
+return an equivalent implementation type (EXT:BYTE8 on ECL), so compare types."
+  (let ((et (array-element-type g)))
+    (and (subtypep et '(unsigned-byte 8)) (subtypep '(unsigned-byte 8) et))))
+
 (test chunks-tests
   (check-iterable (lambda () (it:chunks 2 (it:range 5))) '((0 1) (2 3) (4)))
   (check-iterable (lambda () (it:chunks 3 '(1 2 3 4 5 6))) '((1 2 3) (4 5 6)))
@@ -238,7 +244,7 @@
   (is (equal '(3 3) (hint (it:chunks 2 "abcde"))))
   (is (equal '(2 2) (hint (it:chunks 3 (fp-string "abcde")))))
   (is (every (lambda (g) (typep g 'base-string)) (it:collect (it:chunks 2 (coerce "abcde" 'base-string)))))
-  (is (every (lambda (g) (equal '(unsigned-byte 8) (array-element-type g)))
+  (is (every #'u8-array-p
              (it:collect (it:chunks 2 (make-array 5 :element-type '(unsigned-byte 8) :initial-element 1)))))
   (is (equalp '(#(1 2) #(3)) (it:collect (it:chunks 2 (vector 1 2 3)))))
   (is (equal '((#\a #\b)) (it:collect (it:chunks 2 "ab" :type 'list))))
@@ -278,7 +284,7 @@
   (is (equal '(3 3) (hint (it:windows 2 "abcd"))))
   (is (equal '(0 0) (hint (it:windows 9 "abcd"))))
   (is (every (lambda (g) (typep g 'base-string)) (it:collect (it:windows 2 (coerce "abcde" 'base-string)))))
-  (is (every (lambda (g) (equal '(unsigned-byte 8) (array-element-type g)))
+  (is (every #'u8-array-p
              (it:collect (it:windows 2 (make-array 5 :element-type '(unsigned-byte 8) :initial-element 1)))))
   (is (equalp '(#(1 2) #(2 3)) (it:collect (it:windows 2 (vector 1 2 3)))))
   (is (every #'it:seqp (it:collect (it:windows 2 (it:range 3) :type 'it:seq)))))
@@ -320,7 +326,7 @@
   (is (equal '(1 6) (hint (it:split #\, "a,b,c"))))
   (is (equal '(0 6) (hint (it:split #\, "a,b,c" :remove-empty t))))
   (is (every (lambda (g) (typep g 'base-string)) (it:collect (it:split #\, (coerce "a,b" 'base-string)))))
-  (is (every (lambda (g) (equal '(unsigned-byte 8) (array-element-type g)))
+  (is (every #'u8-array-p
              (it:collect (it:split 0 (make-array 5 :element-type '(unsigned-byte 8) :initial-contents '(1 0 2 0 3))))))
   (is (equalp '(#(1) #(2)) (it:collect (it:split 0 (vector 1 0 2)))))
   (signals error (it:split 0 (vector 1) :test #'eql :test-not #'eql))
