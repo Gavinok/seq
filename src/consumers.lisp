@@ -59,6 +59,14 @@ COERCE).  Vectors are preallocated when the size hint is exact."
              h))
           (t (coerce (collect-simple-vector src) type)))))
 
+
+(defun %collect-group (group type)
+  "COLLECT for the grouping adapters (see %GROUPER in adapters.lisp).  Declared
+NOTINLINE here, where COLLECT is already defined: its compiler macro comes later,
+in fusion.lisp, and CCL rejects the declaration where COLLECT is still unknown."
+  (declare (notinline collect))
+  (collect group type))
+
 (defun sum (it)
   "Sum of the elements of IT; 0 when empty."
   (let ((acc 0) (src (seq it)))

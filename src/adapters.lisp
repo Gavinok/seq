@@ -413,10 +413,7 @@ for LIST, otherwise a function of the list."
         ((member type '(string simple-string)) (lambda (g) (coerce g 'simple-string)))
         ((member type '(vector simple-vector)) (lambda (g) (coerce g 'simple-vector)))
         ((subtypep type 'sequence) (lambda (g) (coerce g type)))
-        (t (lambda (g)
-             ;; COLLECT is defined later, with its compiler macro in fusion.lisp.
-             (declare (notinline collect))
-             (collect g type)))))
+        (t (lambda (g) (%collect-group g type)))))
 
 (declaim (inline %group))
 (defun %group (wrap g)
