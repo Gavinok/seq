@@ -139,6 +139,16 @@ fusable sources become runtime seqs with a list/simple-vector fast path."
       (simple-array character (*)))
     "Specialized array types that sources walk in place (besides lists and simple-vectors).")
 
+  (defun fusion-distinct-array-types ()
+    "*FUSION-ARRAY-TYPES* without the types this Lisp does not specialise: ABCL
+upgrades FIXNUM and DOUBLE-FLOAT arrays to SIMPLE-VECTOR, and a type equal to an
+earlier one is redundant.  Walking such a type would visit a vector twice."
+    (let ((kept '()))
+      (dolist (type *fusion-array-types* (nreverse kept))
+        (unless (or (subtypep type 'simple-vector)
+                    (cl:some (lambda (k) (subtypep type k)) kept))
+          (push type kept)))))
+
   (defun empty-array (type)
     "A zero-length array of the simple-array TYPE, standing in for a value of another type."
     (make-array 0 :element-type (second type)))
@@ -155,7 +165,7 @@ walked in place; everything else is pulled through (OPEN-NEXT (SEQ FORM))."
             (let ((cur (gensym "CUR")) (vec (gensym "VEC"))
                   (n (gensym "N")) (i (gensym "I"))
                   ;; (type vec n i) for each specialized array type walked in place
-                  (extra (loop for type in *fusion-array-types*
+                  (extra (loop for type in (fusion-distinct-array-types)
                                collect (list type (gensym "AV") (gensym "AN") (gensym "AI")))))
               ;; T, not LIST: a dotted tail must reach the TYPE-ERROR clause below
               ;; rather than be trusted as a list (CCL does not check SETQ types).
