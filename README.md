@@ -8,7 +8,7 @@ Lazy sequences (seqs) for Common Lisp, in the spirit of Rust iterators and Cloju
 - **Portable, zero dependencies:** tested on SBCL, CCL, ECL, ABCL, and Clasp. (Non-SBCL Lisps use the `seq:` functions, which work on any iterable.)
 
 ```lisp
-;; Infinite source → filter → transform → take → sum (compiled into one loop, 0 consing)
+;; Infinite source → filter -> transform -> take -> sum (compiled into one loop, 0 consing)
 (it:sum (it:take 100 (it:fmap (lambda (x) (* x x))
                               (it:filter #'evenp (it:range)))))
 ; => 1313400
@@ -149,7 +149,7 @@ On SBCL (`sb-sequence`), standard sequence functions work directly on seqs:
 | seq dynamic | 76.7ms (8.9x) | 87.6ms (8.8x) | 82.1ms (16.7x) | 257.0ms (35.0x) | 98.3ms (11.0x) |
 | `cl:` on seqs | 84.1ms (9.7x) | 97.6ms (9.8x) | 89.4ms (18.2x) | 287.0ms (39.1x) | 107.6ms (12.0x) |
 
-*Workloads: W1 `range→filter→map→sum`; W2 `vector→map→filter→sum`; W3 `range ∞→filter→map→find-if`; W4 `map + (range N) (range ∞→filter→map)`; W5 `range ∞→filter→map→take N/2→sum`.*
+*Workloads: W1 `range->filter->map->sum`; W2 `vector->map->filter->sum`; W3 `range ∞->filter->map->find-if`; W4 `map + (range N) (range ∞->filter->map)`; W5 `range ∞->filter->map->take N/2->sum`.*
 
 ## Extending
 
