@@ -302,8 +302,3 @@ one, so (SUM C) after (NEXT C) sums the rest."
 (defun %fn-or-nil (f)
   (and f (ensure-fn f)))
 
-(defun negate (pred)
-  "A function true exactly when the function designator PRED is false."
-  (let ((pred (ensure-fn pred)))
-    (declare (function pred))
-    (lambda (x) (not (funcall pred x)))))

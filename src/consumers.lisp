@@ -176,7 +176,7 @@ BOTH is true when :TEST and :TEST-NOT were both supplied."
         (t (lambda (x) (%generic (eql item x))))))
 
 (defun %pred-matcher (pred negate)
-  (if negate (negate pred) (ensure-fn pred)))
+  (if negate (complement (ensure-fn pred)) (ensure-fn pred)))
 
 (defun %keyed (match key)
   "MATCH applied to (KEY x), or MATCH itself when KEY is NIL."
