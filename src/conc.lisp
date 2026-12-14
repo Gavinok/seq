@@ -31,18 +31,42 @@ literal chain instead."
   (check-type c conc:channel)
   c)
 
-(defun from-chan (channel)
+(defun from-chan (channel &key context timeout)
   "A seq over the values received from CHANNEL until it is closed and drained.
 Early exit (take, find, ...) leaves the remaining values in the channel.  As the source
-of a literal chain it is fused with an inlined RECV (a parking RECV inside fibers)."
-  (seq (check-channel channel)))
+of a literal chain it is fused with an inlined RECV (a parking RECV inside fibers).
+With CONTEXT (a conc context) the seq also ends when the context is done; with TIMEOUT
+(seconds) it ends after that long.  Caveats: in fused chains the options must be literal
+keywords (:context, :timeout); the timeout starts when traversal begins, not at the call; and
+SELECT may pick the timeout or a cancelled context over a value that is already ready."
+  (check-channel channel)
+  (if (or context timeout)
+      (%stepper ((ch channel)
+                 (d1 (and context (conc:context-done context)))
+                 (d2 (and timeout (conc:after timeout))))
+        (conc:select
+          ((conc:recv ch x ok) (if ok (values x t) (values nil nil)))
+          ((conc:recv d1) (values nil nil))
+          ((conc:recv d2) (values nil nil)))
+        :single-pass t)
+      (seq channel)))
 
-(define-fusion-source from-chan (done channel)
-  (let ((c (gensym "CH")) (x (gensym "X")) (ok (gensym "OK")))
-    (fusion-defer c `(check-channel ,c))
-    (values `((,c ,channel))
-            nil
-            `(multiple-value-bind (,x ,ok) (conc:recv ,c) (if ,ok ,x (go ,done))))))
+(define-fusion-source from-chan (done channel &rest opts)
+  (let ((c (gensym "CH")) (x (gensym "X")) (ok (gensym "OK"))
+        (d1 (gensym "DONE1")) (d2 (gensym "DONE2")))
+    (let ((context (getf opts :context)) (timeout (getf opts :timeout)))
+      (fusion-defer c `(check-channel ,c))
+      (if (or context timeout)
+          (values `((,c ,channel) (,d1 ,(and context `(conc:context-done ,context)))
+                    (,d2 ,(and timeout `(conc:after ,timeout))))
+                  nil
+                  `(conc:select
+                     ((conc:recv ,c ,x ,ok) (if ,ok ,x (go ,done)))
+                     ((conc:recv ,d1) (go ,done))
+                     ((conc:recv ,d2) (go ,done))))
+          (values `((,c ,channel))
+                  nil
+                  `(multiple-value-bind (,x ,ok) (conc:recv ,c) (if ,ok ,x (go ,done))))))))
 
 (defun send-all (iterable channel &key close)
   "Send every element of ITERABLE on CHANNEL (blocking as SEND does), then close

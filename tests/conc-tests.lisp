@@ -283,3 +283,54 @@
              (conc:send res (it:sum (it:from-chan b))))
            (is (= (loop for i below 500 when (evenp i) sum i) (await res))))
       (conc:scheduler-shutdown sched :wait nil))))
+
+;;; from-chan :context and :timeout
+
+(test from-chan-timeout
+  ;; fused (literal chain): the timeout ends the traversal on an open, idle channel
+  (let ((ch (conc:make-channel 5)))
+    (conc:send ch 1) (conc:send ch 2)
+    (is (equal '(2 3) (it:collect (it:fmap #'1+ (it:from-chan ch :timeout 0.05)))))
+    (is (null (it:collect (it:from-chan ch :timeout 0.05)))))
+  ;; dynamic (notinline): same behaviour through the %stepper path
+  (let ((ch (conc:make-channel 5)))
+    (conc:send ch 1)
+    (is (equal '(1) (locally (declare (notinline it:collect it:from-chan))
+                      (it:collect (it:from-chan ch :timeout 0.05)))))
+    (conc:send ch 2) (conc:close-channel ch)
+    (is (equal '(2) (locally (declare (notinline it:collect it:from-chan))
+                      (it:collect (it:from-chan ch :timeout 5))))))
+  ;; single-pass like the no-option path: a second traversal signals
+  (let ((s (it:from-chan (conc:make-channel 1) :timeout 0.05)))
+    (is (null (it:collect s)))
+    (signals it:single-pass-error (it:collect s))))
+
+(test from-chan-context
+  (let ((ch (conc:make-channel 5)))
+    (conc:send ch 1)
+    (conc:with-timeout-context (ctx 0.05)
+      (is (equal '(1) (it:collect (it:from-chan ch :context ctx)))))
+    (conc:send ch 2)
+    (conc:with-timeout-context (ctx 0.05)
+      (is (equal '(2) (locally (declare (notinline it:collect it:from-chan))
+                        (it:collect (it:from-chan ch :context ctx)))))))
+  ;; a context that is not done does not end a closed channel early
+  (conc:with-timeout-context (ctx 30)
+    (is (equal '(1 2 3) (it:collect (it:from-chan (filled-channel '(1 2 3)) :context ctx))))
+    (is (equal '(1 2 3)
+               (locally (declare (notinline it:collect it:from-chan))
+                 (it:collect (it:from-chan (filled-channel '(1 2 3)) :context ctx)))))))
+
+(test from-chan-context-parks-in-fiber
+  ;; an idle fiber waiting under a context parks: other fibers still run meanwhile
+  (let ((res (conc:make-channel 2)) (ch (conc:make-channel)))
+    (conc:spawn-fiber
+      (conc:with-timeout-context (ctx 0.3)
+        (conc:send res (list :a (it:size (it:from-chan ch :context ctx))))))
+    (conc:spawn-fiber (conc:sleep* 0.05) (conc:send res :b))
+    (is (eq :b (await res)))
+    (is (equal '(:a 0) (await res)))))
+
+(test from-chan-options-cps
+  (let ((out (conc:cps-transform '(it:sum (it:from-chan ch :timeout 1)) 'k)))
+    (is (contains-symbol-p out "FIBER-SELECT-FORM"))))
