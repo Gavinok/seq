@@ -181,11 +181,20 @@ vectors and strings have specialised fast paths.  Exact size hint."
 (defmethod seq ((h hash-table))
   "Iterate a hash table as (key . value) conses.  Each traversal snapshots the
 entries when it starts, so the table may be modified during iteration."
-  (%stepper ((cur (let ((entries '()))
-                    (maphash (lambda (key value) (push (cons key value) entries)) h)
-                    (nreverse entries))))
-            (if cur (values (pop cur) t) (values nil nil))
-            :declare ((list cur))
+  (%stepper ((n (hash-table-count h))
+             (keys (make-array n))
+             (vals (make-array n))
+             (i (let ((j 0))
+                  (declare (fixnum j))
+                  (maphash (lambda (key value)
+                             (setf (svref keys j) key (svref vals j) value)
+                             (incf j))
+                           h)
+                  0)))
+            (if (< i n)
+                (values (cons (svref keys i) (svref vals i)) (progn (incf i) t))
+                (values nil nil))
+            :declare ((fixnum n i) (simple-vector keys vals))
             :size-hint (lambda () (let ((n (hash-table-count h))) (values n n)))))
 
 #-sbcl
