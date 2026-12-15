@@ -380,6 +380,43 @@ lets the element through, and yields it."
                   (let ((x (gensym "X")))
                     `(let ((,x ,n)) ,(funcall call x) ,x))))))
 
+;; SCAN keeps its accumulator in the loop; it yields each new accumulator.
+(define-fusion-source scan (done f init it)
+  (multiple-value-bind (fb fd call) (fusion-fn-call f)
+    (let ((acc (gensym "ACC")))
+      (wrap-child it done `(,@fb (,acc ,init)) fd
+                  (lambda (child)
+                    (let ((x (gensym "X")))
+                      `(let ((,x ,child)) (setq ,acc ,(funcall call acc x)))))))))
+
+;; DEDUP fuses when its keyword arguments are literal :TEST / :KEY pairs (each
+;; given once); otherwise the whole call stays a runtime seq.
+(define-fusion-source dedup (done it &rest keys)
+  (if (not (and (evenp (length keys))
+                (loop for (k) on keys by #'cddr always (member k '(:test :key)))
+                (<= (cl:count :test keys) 1) (<= (cl:count :key keys) 1)))
+      (expand-unknown `(dedup ,it ,@keys) done nil)
+      ;; The iterable is the first argument, so its forms run first; then the
+      ;; keyword arguments in the order given, as in a call.
+      (multiple-value-bind (cb cd cn)
+          (let ((*fusion-outer* *fusion-self-outer*)) (fusion-expand it done))
+        (let ((test-call nil) (key-call (lambda (a) a)) (bs cb) (ds cd)
+              (last (gensym "LAST")) (has (gensym "HAS")))
+          (loop for (k v) on keys by #'cddr
+                do (multiple-value-bind (b d call)
+                       (if (eq k :test) (fusion-fn-call v) (fusion-fn-call v :nullable t))
+                     (setf bs (append bs b) ds (append ds d))
+                     (if (eq k :test) (setf test-call call) (setf key-call call))))
+          (unless test-call (setf test-call (lambda (a b) `(eql ,a ,b))))
+          (setf bs (append bs `((,last nil) (,has nil))))
+          (let ((x (gensym "X")) (kx (gensym "KX")) (retry (gensym "RETRY")))
+            (values bs ds
+                    (retry-form x retry cn
+                                `(let ((,kx ,(funcall key-call x)))
+                                   (if (and ,has ,(funcall test-call last kx))
+                                       (go ,retry)
+                                       (setf ,last ,kx ,has t))))))))))
+
 (define-fusion-source take (done n it)
   (let ((nv (gensym "N")) (c (gensym "C")))
     (wrap-child it done `((,nv ,n)) nil
