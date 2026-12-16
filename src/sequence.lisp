@@ -76,15 +76,6 @@ seq signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
 
 ;;; Windows and helpers
 
-(defun window (it start end)
-  "IT restricted to the indices [START, END) as a lazy seq (IT itself when unrestricted)."
-  (let ((start (or start 0)) (src it))
-    (when (and end (< end start))
-      (error "Bounding indices ~S and ~S are invalid." start end))
-    (when (plusp start) (setf src (skip start src)))
-    (when end (setf src (take (- end start) src)))
-    src))
-
 (defun vector-of (it &optional start end)
   (collect-simple-vector (window it start end)))
 

@@ -212,6 +212,15 @@ size hint is exact when that of IT is, or when IT is infinite."
                      :size-hint (%bound-hint (src r) (cl:max 0 (- r n))))
       (if (> left 0) (decf left) (emit x)))))
 
+(defun window (it start end)
+  "IT restricted to the indices [START, END) as a lazy seq (IT itself when unrestricted)."
+  (let ((start (or start 0)) (src it))
+    (when (and end (< end start))
+      (error "Bounding indices ~S and ~S are invalid." start end))
+    (when (plusp start) (setf src (skip start src)))
+    (when end (setf src (take (- end start) src)))
+    src))
+
 (defun enumerate (it)
   "Yield (index . element) conses, indices counting from 0."
   (let ((src (seq it)))
