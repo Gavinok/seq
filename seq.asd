@@ -24,6 +24,7 @@
                (:file "adapters-tests")
                (:file "consumers-tests")
                (:file "fusion-tests")
+               (:file "endless-tests")
                (:file "compat-tests" :if-feature :sbcl)
                (:file "sequence-tests" :if-feature :sbcl))
   :perform (test-op (o c) (uiop:symbol-call :seq/tests :run-all)))

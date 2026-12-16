@@ -95,6 +95,19 @@ Also: `reduce`, `for-each`, `position`, `position-if`, `minimum`, `some`, `notan
 
 Optional-result consumers return `(values value found-p)` or `(values nil nil)`.
 
+### Endless Seqs
+
+Seqs that never end (`range` with no end, `repeat` without a count, `iterate`, `cycle` of a non-empty seq, and adapters over them) are marked endless, and `seq:endless-p` tells you so. Consumers that must reach the end (`fold`, `reduce`, `collect`, `sum`, `product`, `size`, `minimum`, `maximum`, `last-elt`, `partition`, and `count` without `:end`) signal `seq:endless-seq-error` instead of running forever; in a fused chain a literal endless input also gets a compile-time style warning:
+
+```lisp
+(it:sum (it:filter #'evenp (it:range)))                         ; error: SUM needs the whole of its input, which never ends
+(it:sum (it:take 5 (it:filter #'evenp (it:range))))             ; => 20
+(it:reduce #'+ (it:range) :end 5)                               ; => 10
+(it:find-if (lambda (x) (> x 10)) (it:range))                   ; => 11, T  (early-exit consumers are never checked)
+```
+
+`for-each`, `do-seq`, `find`/`position`, `some`/`every` and `nth` stop early and are never checked. A `fold` that leaves early on purpose (`return-from`, `throw`) can use the `continue` restart or bind `seq:*check-endless*` to NIL; `do-seq` is usually the better fit. The check can't see sources that merely might not end (`unfold`, `from-fn`, channels), or a `filter`/`take-while` that never matches or never stops.
+
 ### Re-iterability, Single-Pass Sources & Cursors
 
 Seqs are immutable recipes. Reusing one traverses from the start and recomputes elements without caching; `collect` if that is expensive:

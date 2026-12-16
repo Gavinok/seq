@@ -25,7 +25,7 @@ operations that a seq cannot support."))
 
 (defmethod sequence:length ((it seq))
   "The exact size hint when there is one; otherwise counts a traversal.  An
-infinite seq never returns.  A single-pass seq without an exact hint
+endless seq (see ENDLESS-P) signals ENDLESS-SEQ-ERROR.  A single-pass seq without an exact hint
 signals UNKNOWN-LENGTH-ERROR rather than consuming itself."
   (multiple-value-bind (lo hi) (size-hint it)
     (cond ((and hi (= lo hi)) lo)

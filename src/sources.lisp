@@ -29,7 +29,8 @@ is exact for finite rational ranges."
          (%generic
            (%stepper ((cur a)) (values (prog1 cur (incf cur step)) t)
                      :declare ((integer cur))
-                     :size-hint (lambda () (values most-positive-fixnum nil))))))
+                     :size-hint (lambda () (values most-positive-fixnum nil))
+                     :endless t))))
       ;; finite fixnum progression; END+STEP fitting in a fixnum rules out overflow
       ((and (typep a 'fixnum) (typep b 'fixnum) (typep step 'fixnum)
             (typep (+ (the fixnum b) step) 'fixnum))
@@ -63,7 +64,8 @@ is exact for finite rational ranges."
                    :size-hint (lambda ()
                                 (cond ((null end) (values most-positive-fixnum nil))
                                       (n (values n n))
-                                      (t (values 0 nil)))))))))))
+                                      (t (values 0 nil))))
+                   :endless (null end))))))))
 
 (defun repeat (x &optional n)
   "X forever, or N times when N is given.  Exact size hint when N is given."
@@ -74,7 +76,8 @@ is exact for finite rational ranges."
                   :declare ((fixnum left))
                   :size-hint (lambda () (values n n))))
       (%stepper () (values x t)
-                :size-hint (lambda () (values most-positive-fixnum nil)))))
+                :size-hint (lambda () (values most-positive-fixnum nil))
+                :endless t)))
 
 (defun iterate (f seed)
   "SEED, (F SEED), (F (F SEED)), ... forever.  F is called only when the next
@@ -84,7 +87,8 @@ element is requested."
     (%stepper ((cur seed) (first t))
               (progn (if first (setf first nil) (setf cur (funcall f cur)))
                      (values cur t))
-              :size-hint (lambda () (values most-positive-fixnum nil)))))
+              :size-hint (lambda () (values most-positive-fixnum nil))
+              :endless t)))
 
 (defun unfold (f seed)
   "F is called with the current seed and returns (values element next-seed ok).
