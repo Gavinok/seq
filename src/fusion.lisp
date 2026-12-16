@@ -587,15 +587,21 @@ and returns the form that runs the loop.  Returns NIL unless SRC is a fusable ch
   "The loop-building function for FUSE-LOOP."
   `(lambda (,n ,top ,done) (declare (ignorable ,n ,top ,done)) ,@forms))
 
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun each-loop (x n top done step result)
+    "The usual consumer loop: bind X to each element (the next-form N) and run
+STEP, which may (GO DONE) to stop; then RESULT."
+    `(progn (tagbody ,top
+               (let ((,x ,n)) (declare (ignorable ,x)) ,step)
+               (go ,top) ,done)
+            ,result)))
+
 (define-fusion-consumer fold (f init it)
   (multiple-value-bind (fb fd call) (fusion-fn-call f)
     (let ((acc (gensym "ACC")) (x (gensym "X")))
       (fuse-loop it :pre `(,@fb (,acc ,init)) :decls fd
                     :body (fuse-body (n top done)
-                            `(progn (tagbody ,top
-                                       (let ((,x ,n)) (setq ,acc ,(funcall call acc x)))
-                                       (go ,top) ,done)
-                                    ,acc))))))
+                            (each-loop x n top done `(setq ,acc ,(funcall call acc x)) acc))))))
 
 ;;; CL-style keyword arguments.  A consumer fuses only when every keyword is a
 ;;; literal keyword that is allowed for it and appears once, and :from-end is a
@@ -685,28 +691,22 @@ holding :INITIAL-VALUE, or NIL)."
             :body (fuse-body (n top done)
                     (if iv
                         `(let ((,acc ,iv))
-                           (tagbody ,top
-                              (let ((,x ,n)) (setq ,acc ,(funcall call acc (funcall key x))))
-                              (go ,top) ,done)
-                           ,acc)
+                           ,(each-loop x n top done
+                                       `(setq ,acc ,(funcall call acc (funcall key x)))
+                                       acc))
                         `(let ((,acc nil) (,have nil))
-                           (tagbody ,top
-                              (let ((,x ,n))
-                                (if ,have
-                                    (setq ,acc ,(funcall call acc (funcall key x)))
-                                    (setf ,acc ,(funcall key x) ,have t)))
-                              (go ,top) ,done)
-                           (if ,have ,acc ,(funcall call)))))))))))
+                           ,(each-loop x n top done
+                                       `(if ,have
+                                            (setq ,acc ,(funcall call acc (funcall key x)))
+                                            (setf ,acc ,(funcall key x) ,have t))
+                                       `(if ,have ,acc ,(funcall call))))))))))))
 
 (define-fusion-consumer for-each (f it)
   (multiple-value-bind (fb fd call) (fusion-fn-call f)
     (let ((x (gensym "X")))
       (fuse-loop it :pre fb :decls fd
                     :body (fuse-body (n top done)
-                            `(progn (tagbody ,top
-                                       (let ((,x ,n)) ,(funcall call x))
-                                       (go ,top) ,done)
-                                    nil))))))
+                            (each-loop x n top done (funcall call x) nil))))))
 
 (define-fusion-consumer collect (it &optional (type nil type-p))
   (let* ((literal (cond ((not type-p) 'list)
@@ -718,31 +718,25 @@ holding :INITIAL-VALUE, or NIL)."
       ((eq literal 'list)
        (fuse-loop it :pre `((,acc nil))
                      :body (fuse-body (n top done)
-                             `(progn (tagbody ,top
-                                        (let ((,x ,n)) (setq ,acc (cons ,x ,acc)))
-                                        (go ,top) ,done)
-                                     (nreverse ,acc)))))
+                             (each-loop x n top done `(setq ,acc (cons ,x ,acc))
+                                        `(nreverse ,acc)))))
       (literal
        (let ((v (gensym "V")) (len (gensym "LEN")) (i (gensym "I")))
          (fuse-loop it :pre `((,v (make-array 16)) (,len 16) (,i 0))
                        :decls `((type simple-vector ,v) (type fixnum ,len ,i))
                        :body (fuse-body (n top done)
-                               `(progn (tagbody ,top
-                                          (let ((,x ,n))
-                                            (when (= ,i ,len)
-                                              (setf ,len (* 2 ,len)
-                                                    ,v (replace (make-array ,len) ,v)))
-                                            (setf (svref ,v ,i) ,x)
-                                            (setq ,i (1+ ,i)))
-                                          (go ,top) ,done)
-                                       (if (= ,i ,len) ,v (subseq ,v 0 ,i)))))))
+                               (each-loop x n top done
+                                          `(progn (when (= ,i ,len)
+                                                    (setf ,len (* 2 ,len)
+                                                          ,v (replace (make-array ,len) ,v)))
+                                                  (setf (svref ,v ,i) ,x)
+                                                  (setq ,i (1+ ,i)))
+                                          `(if (= ,i ,len) ,v (subseq ,v 0 ,i)))))))
       (t
        (fuse-loop it :pre `((,acc nil)) :post `((,ty ,type))
                      :body (fuse-body (n top done)
-                             `(progn (tagbody ,top
-                                        (let ((,x ,n)) (setq ,acc (cons ,x ,acc)))
-                                        (go ,top) ,done)
-                                     (collect (nreverse ,acc) ,ty))))))))
+                             (each-loop x n top done `(setq ,acc (cons ,x ,acc))
+                                        `(collect (nreverse ,acc) ,ty))))))))
 
 (declaim (notinline %sum-add))
 (defun %sum-add (a b)
@@ -779,19 +773,13 @@ constant non-numbers do not make the compiler emit type-conflict warnings)."
   (let ((acc (gensym "ACC")) (x (gensym "X")))
     (fuse-loop it :pre `((,acc 1))
                   :body (fuse-body (n top done)
-                          `(progn (tagbody ,top
-                                     (let ((,x ,n)) (setq ,acc (* ,acc (the number ,x))))
-                                     (go ,top) ,done)
-                                  ,acc)))))
+                          (each-loop x n top done `(setq ,acc (* ,acc (the number ,x))) acc)))))
 
 (define-fusion-consumer size (it)
   (let ((c (gensym "C")) (x (gensym "X")))
     (fuse-loop it :pre `((,c 0)) :decls `((type fixnum ,c))
                   :body (fuse-body (n top done)
-                          `(progn (tagbody ,top
-                                     (let ((,x ,n)) (declare (ignore ,x)) (setq ,c (1+ ,c)))
-                                     (go ,top) ,done)
-                                  ,c)))))
+                          (each-loop x n top done `(setq ,c (1+ ,c)) c)))))
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defun fuse-search (kind sense head seq keys)
@@ -814,18 +802,17 @@ Returns NIL (decline) for keywords that cannot be fused."
                  (x (gensym "X")) (kx (gensym "KX"))
                  (stop (not (or from-end (eq kind :count)))))
             (flet ((loop-form (n top done hit finish)
-                     `(progn (tagbody ,top
-                                (let* ((,x ,n) (,kx ,(funcall key x)))
-                                  (declare (ignorable ,kx))
-                                  (when ,(ecase sense
-                                           (:item (funcall (getf plan :test) iv kx))
-                                           (:if (funcall call kx))
-                                           (:if-not `(not ,(funcall call kx))))
-                                    ,hit
-                                    ,@(when stop `((go ,done)))))
-                                (setq ,i (1+ ,i))
-                                (go ,top) ,done)
-                             ,finish)))
+                     (each-loop x n top done
+                                `(progn (let ((,kx ,(funcall key x)))
+                                          (declare (ignorable ,kx))
+                                          (when ,(ecase sense
+                                                   (:item (funcall (getf plan :test) iv kx))
+                                                   (:if (funcall call kx))
+                                                   (:if-not `(not ,(funcall call kx))))
+                                            ,hit
+                                            ,@(when stop `((go ,done)))))
+                                        (setq ,i (1+ ,i)))
+                                finish)))
               (fuse-loop (getf plan :source)
                          :pre `(,@pre (,res ,(if (eq kind :count) 0 nil)) (,found nil) (,i 0))
                          :post (getf plan :post)
@@ -870,13 +857,12 @@ Returns NIL (decline) for keywords that cannot be fused."
                (somep (member kind '(some notany))))
           (fuse-loop src :pre `(,@fb (,res ,(not somep))) :decls fd
                          :body (fuse-body (n top done)
-                                 `(progn (tagbody ,top
-                                            (let* ((,x ,n) (,v ,(funcall call x)))
-                                              ,(if somep
-                                                   `(when ,v (setq ,res ,v) (go ,done))
-                                                   `(unless ,v (setq ,res nil) (go ,done))))
-                                            (go ,top) ,done)
-                                         ,(if (member kind '(notany notevery)) `(not ,res) res)))))))))
+                                 (each-loop x n top done
+                                            `(let ((,v ,(funcall call x)))
+                                               ,(if somep
+                                                    `(when ,v (setq ,res ,v) (go ,done))
+                                                    `(unless ,v (setq ,res nil) (go ,done))))
+                                            (if (member kind '(notany notevery)) `(not ,res) res)))))))))
 
 (macrolet ((def (name)
              `(define-fusion-consumer ,name (pred seq &rest seqs)
@@ -892,13 +878,12 @@ Returns NIL (decline) for keywords that cannot be fused."
           (fuse-loop it :post kb :decls kd
                         :body (fuse-body (n top done)
                                 `(let ((,best nil) (,bk nil) (,found nil))
-                                   (tagbody ,top
-                                      (let* ((,x ,n) (,kx ,x))
-                                        (setq ,kx ,(funcall call kx))
-                                        (when (or (not ,found) (,better ,kx ,bk))
-                                          (setf ,best ,x ,bk ,kx ,found t)))
-                                      (go ,top) ,done)
-                                   (if ,found (values ,best t) (values nil nil))))))))))
+                                   ,(each-loop x n top done
+                                               `(let ((,kx ,x))
+                                                  (setq ,kx ,(funcall call kx))
+                                                  (when (or (not ,found) (,better ,kx ,bk))
+                                                    (setf ,best ,x ,bk ,kx ,found t)))
+                                               `(if ,found (values ,best t) (values nil nil)))))))))))
 
 (define-fusion-consumer minimum (it &rest keys) (fuse-extremum it keys '<))
 (define-fusion-consumer maximum (it &rest keys) (fuse-extremum it keys '>))
@@ -907,10 +892,8 @@ Returns NIL (decline) for keywords that cannot be fused."
   (let ((res (gensym "RES")) (found (gensym "FOUND")) (x (gensym "X")))
     (fuse-loop it :pre `((,res nil) (,found nil))
                   :body (fuse-body (n top done)
-                          `(progn (tagbody ,top
-                                     (let ((,x ,n)) (setf ,res ,x ,found t))
-                                     (go ,top) ,done)
-                                  (if ,found (values ,res t) (values nil nil)))))))
+                          (each-loop x n top done `(setf ,res ,x ,found t)
+                                     `(if ,found (values ,res t) (values nil nil)))))))
 
 (define-fusion-consumer nth (idx it)
   (let ((nv (gensym "N")) (c (gensym "C")) (res (gensym "RES")) (found (gensym "FOUND"))
@@ -919,12 +902,10 @@ Returns NIL (decline) for keywords that cannot be fused."
                   :post `((,c (%count-arg ,nv 0 nil)))
                   :decls `((type (and fixnum unsigned-byte) ,c))
                   :body (fuse-body (n top done)
-                          `(progn (tagbody ,top
-                                     (let ((,x ,n))
-                                       (when (eql ,c 0) (setf ,res ,x ,found t) (go ,done))
-                                       (setq ,c (1- ,c)))
-                                     (go ,top) ,done)
-                                  (values ,res ,found))))))
+                          (each-loop x n top done
+                                     `(progn (when (eql ,c 0) (setf ,res ,x ,found t) (go ,done))
+                                             (setq ,c (1- ,c)))
+                                     `(values ,res ,found))))))
 
 ;;; do-seq
 
