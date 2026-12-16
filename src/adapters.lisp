@@ -251,8 +251,8 @@ reaches it."
      :fold (lambda ()
              (let ((rest srcs))
                (lambda (k) (declare (function k))
-                 (loop (when (null rest) (return))
-                       (funcall (the function (open-fold (pop rest))) k)))))
+                 (loop while rest
+                       do (funcall (the function (open-fold (pop rest))) k)))))
      :size-hint (%hint
                   (let ((lo 0) (hi 0))
                     (dolist (s srcs)
@@ -599,11 +599,9 @@ once, so its first pass is buffered and replayed."
                      (let ((buf '()))
                        (%with-fold (x fd) (push x buf) (funcall k x))
                        (when buf
-                         (let* ((r (coerce (nreverse buf) 'simple-vector)) (len (length r)) (i 0))
-                           (declare (simple-vector r) (fixnum i len))
-                           (loop (let ((x (svref r i)))
-                                   (setf i (if (= (1+ i) len) 0 (1+ i)))
-                                   (funcall k x))))))))))
+                         (let ((r (coerce (nreverse buf) 'simple-vector)))
+                           (declare (simple-vector r))
+                           (loop (loop for x across r do (funcall k x))))))))))
      :size-hint (%hint
                   (multiple-value-bind (lo hi) (size-hint src)
                     (declare (ignore lo))
