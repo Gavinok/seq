@@ -388,9 +388,7 @@ lets the element through, and yields it."
 ;; DEDUP fuses when its keyword arguments are literal :TEST / :KEY pairs (each
 ;; given once); otherwise the whole call stays a runtime seq.
 (define-fusion-source dedup (done it &rest keys)
-  (if (not (and (evenp (length keys))
-                (loop for (k) on keys by #'cddr always (member k '(:test :key)))
-                (<= (cl:count :test keys) 1) (<= (cl:count :key keys) 1)))
+  (if (not (nth-value 2 (cl-keys keys '(:test :key))))
       (expand-unknown `(dedup ,it ,@keys) done nil)
       ;; The iterable is the first argument, so its forms run first; then the
       ;; keyword arguments in the order given, as in a call.
