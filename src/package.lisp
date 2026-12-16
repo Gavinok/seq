@@ -15,6 +15,8 @@
    #:single-pass-error #:single-pass-error-seq
    #:unknown-length-error #:unknown-length-error-hint
    #:*print-preview*
+   #:endless-p #:endless-seq-error #:endless-seq-error-seq
+   #:endless-seq-error-operation #:*check-endless*
    ;; sources
    #:range #:repeat #:iterate #:unfold #:from-fn #:once #:empty
    #:lines #:words #:chars
