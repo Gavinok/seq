@@ -279,27 +279,44 @@ shortest.  Sources after the first are not pulled once an earlier one ends."
 
 (defun flat-map (f it)
   "Apply F to each element of IT, which must return an iterable, and yield the
-elements of each result in turn."
+elements of each result in turn.  List and simple-vector results are walked in
+place, without making a seq for each."
   (let ((f (ensure-fn f)) (src (seq it)))
     (declare (function f))
     (make-seq
      :sources (list src)
      :next (lambda ()
              (%with-next (nx src)
-               (let ((inner nil))
+               ;; The current inner result: a list being walked (LST), a
+               ;; simple-vector being indexed (VEC, I), or any other iterable's
+               ;; NEXT thunk (INNER).  At most one is active.
+               (let ((lst nil) (vec nil) (i 0) (inner nil))
+                 (declare (list lst) (type (or null simple-vector) vec) (fixnum i)
+                          (type (or null function) inner))
                  (lambda ()
                    (loop
-                     (when inner
-                       (multiple-value-bind (x ok) (funcall (the function inner))
-                         (if ok (return (values x t)) (setf inner nil))))
+                     (cond (lst (return (values (pop lst) t)))
+                           (vec (if (< i (length vec))
+                                    (return (values (prog1 (svref vec i) (incf i)) t))
+                                    (setf vec nil)))
+                           (inner (multiple-value-bind (x ok) (funcall inner)
+                                    (if ok (return (values x t)) (setf inner nil)))))
                      (multiple-value-bind (x ok) (funcall nx)
                        (unless ok (return (values nil nil)))
-                       (setf inner (open-next (seq (funcall f x))))))))))
+                       (let ((r (funcall f x)))
+                         (typecase r
+                           (list (setf lst r))
+                           (simple-vector (setf vec r i 0))
+                           (t (setf inner (open-next (seq r))))))))))))
      :fold (lambda ()
              (let ((fd (open-fold src)))
                (lambda (k) (declare (function k))
                  (%with-fold (x fd)
-                   (%do-fold (y (seq (funcall f x))) (funcall k y)))))))))
+                   (let ((r (funcall f x)))
+                     (typecase r
+                       (list (loop for y in r do (funcall k y)))
+                       (simple-vector (loop for y across r do (funcall k y)))
+                       (t (%do-fold (y (seq r)) (funcall k y))))))))))))
 
 (defun flatten (it)
   "The non-NIL leaves of a tree of conses, in order, like ALEXANDRIA:FLATTEN:

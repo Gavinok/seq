@@ -17,7 +17,7 @@
    #:*print-preview*
    ;; sources
    #:range #:repeat #:iterate #:unfold #:from-fn #:once #:empty
-   #:lines #:chars
+   #:lines #:words #:chars
    ;; seq/conc (defined only when that system is loaded)
    #:from-chan #:send-all
    ;; adapters

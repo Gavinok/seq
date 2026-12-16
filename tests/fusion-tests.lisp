@@ -665,6 +665,53 @@
         (push x acc))
       (is (equal acc '(6 4 2 0))))))
 
+(test scan-and-dedup-fuse
+  (is (fusedp '(it:sum (it:scan #'+ 0 (it:range 10)))))
+  (is (fusedp '(it:collect (it:dedup (it:range 10)))))
+  (is (fusedp '(it:collect (it:dedup xs :test #'string-equal :key #'car))))
+  (is (= 0 (allocations (it:sum (it:scan #'+ 0 (it:range 100))))))
+  (is (= 0 (allocations (it:size (it:dedup (it:fmap (lambda (x) (floor x 3)) (it:range 30)))))))
+  (let ((xs '(1 1 2 3 3 3 1 nil nil 4))
+        (nums '(3 3 1 4 4 1 5 9 9 2))
+        (pairs '(("a" . 1) ("A" . 2) ("b" . 3) ("B" . 4) ("c" . 5)))
+        (key #'car) (test #'string-equal) (no-key nil))
+    (same-collect (it:scan #'+ 0 (it:range 1 6))
+                  (it:scan #'+ 0 nil)
+                  (it:scan (lambda (acc x) (cons x acc)) nil xs)
+                  (it:scan #'+ 0 nums)
+                  (it:take 4 (it:scan #'+ 10 (it:range)))
+                  (it:filter #'evenp (it:scan #'+ 0 (it:range 10)))
+                  (it:scan #'max 0 (it:dedup nums))
+                  (it:dedup xs)
+                  (it:dedup nil)
+                  (it:dedup '(nil nil))
+                  (it:dedup pairs :key #'car :test #'string-equal)
+                  (it:dedup pairs :test test :key key)
+                  (it:dedup pairs :key no-key)
+                  (it:dedup pairs :key nil :test #'equal)
+                  (it:take 3 (it:dedup (it:fmap (lambda (x) (floor x 2)) (it:range))))
+                  (it:dedup (it:filter #'evenp (it:fmap (lambda (x) (floor x 3)) (it:range 20))))
+                  (it:skip 1 (it:dedup (it:take 9 (it:cycle '(1 1 2))))))
+    (sames (it:sum (it:scan #'+ 0 (it:range 100)))
+           (it:nth 3 (it:dedup xs))
+           (it:last-elt (it:scan #'+ 0 nums))
+           (it:size (it:dedup xs :test #'equal)))))
+
+(test scan-and-dedup-fallbacks
+  ;; keyword forms that are not literal :TEST / :KEY pairs stay runtime seqs, same results
+  (let ((xs '(1 1 2 2 3)))
+    (same (it:collect (it:dedup xs :test #'eql :test #'equal)))
+    (is (equal '(1 2 3) (it:collect (it:dedup xs))))
+    (signals error (apply #'it:dedup xs (list :foo 1)))))
+
+(test scan-and-dedup-evaluation-order
+  (same-log (it:collect (it:scan (tr :f #'+) (tr :init 0) (tr :src '(1 2 3)))))
+  (same-log (it:collect (it:dedup (tr :src '(1 1 2)) :key (tr :key #'identity) :test (tr :test #'eql))))
+  (same-log (it:collect (it:dedup (tr :src '(1 1 2)) :test (tr :test #'eql) :key (tr :key #'identity))))
+  (flet ((ev (x) (tr (list :p x) (evenp x))))
+    (same-log (it:collect (it:dedup (it:filter #'ev (it:range 12)) :key (lambda (x) (floor x 4)))))
+    (same-log (it:sum (it:scan #'+ 0 (it:filter #'ev (it:range 12)))))))
+
 (test specialized-arrays-fuse-correctly
   "Fused chains over specialized arrays give the same results as over lists."
   (let* ((list '(1 2 3 4 5 6))

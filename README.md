@@ -35,7 +35,7 @@ Load with ASDF or place in `~/common-lisp/` / `ql:*local-project-directories*` a
   (:local-nicknames (#:it #:seq)))
 ```
 
-Examples below assume `it:` as the nickname. Adapters take the iterable last. An *iterable* (a seq designator, in CLHS terms) is anything `it:seq` accepts: lists, vectors, strings, hash tables, streams (`lines`/`chars`), sequences, and seqs.
+Examples below assume `it:` as the nickname. Adapters take the iterable last. An *iterable* (a seq designator, in CLHS terms) is anything `it:seq` accepts: lists, vectors, strings, hash tables, streams (`lines`/`words`/`chars`), sequences, and seqs.
 
 ## Quick Tour
 
@@ -49,7 +49,7 @@ Examples below assume `it:` as the nickname. Adapters take the iterable last. An
 (it:collect (it:unfold (lambda (s) (values s (1+ s) (< s 3))) 0)) ; => (0 1 2)
 ```
 
-Also: `seq` (lists, vectors, strings, hash tables as `(key . val)`), `once`, `empty`, `lines`, `chars`, and `from-fn` (single-pass thunk returning `(values x ok)`).
+Also: `seq` (lists, vectors, strings, hash tables as `(key . val)`), `once`, `empty`, `lines` and `words` (over a string or a stream), `chars`, and `from-fn` (single-pass thunk returning `(values x ok)`).
 
 ### Adapters (lazy)
 
@@ -111,7 +111,7 @@ Use `it:cursor` when you need stateful stepping (`it:next` and `it:peek` only ac
   (list (it:peek c) (it:next c) (it:sum c)))                    ; => (:SUM :SUM 6)
 ```
 
-**Single-pass sources** (`from-fn`, `lines`, `chars`, channels) and adapters over them can only be traversed once; a second traversal signals `seq:single-pass-error`.
+**Single-pass sources** (`from-fn`, `lines`/`words` over a stream, `chars`, channels) and adapters over them can only be traversed once; a second traversal signals `seq:single-pass-error`.
 
 *REPL printing:* On SBCL, re-iterable seqs preview their first `seq:*print-preview*` (default 5) elements (time-boxed to 0.2s). Single-pass seqs are never read by printing.
 

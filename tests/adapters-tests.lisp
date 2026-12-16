@@ -180,6 +180,20 @@
   (check-prefix (lambda () (it:tap #'identity (it:range))) '(0 1 2))
   (is (equal '(5 5) (hint (it:tap #'identity (it:range 5))))))
 
+(test flat-map-fast-paths
+  ;; list and simple-vector results are walked in place; other iterables via SEQ
+  (check-iterable (lambda () (it:flat-map (lambda (x) (vector x (- x))) '(1 2))) '(1 -1 2 -2))
+  (check-iterable (lambda () (it:flat-map (lambda (x) (case x (0 (list :a)) (1 (vector :b :c)) (2 "de") (t nil)))
+                                          (it:range 4)))
+                  '(:a :b :c #\d #\e))
+  (check-iterable (lambda () (it:flat-map (lambda (x) (if (evenp x) nil (vector))) (it:range 5))) '())
+  (check-iterable (lambda () (it:flat-map (lambda (x) (if (oddp x) (vector x) nil)) (it:range 6))) '(1 3 5))
+  ;; the next path stops inside a result and resumes there
+  (let ((c (it:cursor (it:flat-map (lambda (x) (vector x x x)) '(1 2)))))
+    (is (equal '(1 1) (take-list 2 c)))
+    (is (equal '(1 2 2 2) (fold-list c))))
+  (signals error (it:collect (it:flat-map (lambda (x) x) '(1 2)))))
+
 (test scan-tests
   (check-iterable (lambda () (it:scan #'+ 0 (it:range 1 6))) '(1 3 6 10 15))
   (check-iterable (lambda () (it:scan #'+ 0 nil)) '())

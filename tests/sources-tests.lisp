@@ -122,6 +122,50 @@
   (check-iterable (lambda () (it:chars (make-string-input-stream "abcd")))
                   '(#\a #\b #\c #\d) :single-pass t))
 
+(test lines-of-strings
+  (flet ((nl (&rest parts) (format nil "~{~A~^~%~}" parts)))
+    (check-iterable (lambda () (it:lines (nl "a" "bb" "" "ccc"))) '("a" "bb" "" "ccc"))
+    ;; a final newline ends the last line, as with READ-LINE
+    (is (equal '("a" "b") (it:collect (it:lines (nl "a" "b" "")))))
+    (is (equal '("a" "b") (it:collect (it:lines (nl "a" "b")))))
+    (is (equal '("") (it:collect (it:lines (nl "" "")))))
+    (is (equal '("" "") (it:collect (it:lines (nl "" "" "")))))
+    (is (null (it:collect (it:lines ""))))
+    ;; same lines as READ-LINE on a stream over the same text
+    (dolist (text (list "" "x" (nl "x" "") (nl "" "y") (nl "a" "" "b" "")))
+      (is (equal (with-input-from-string (st text) (it:collect (it:lines st)))
+                 (it:collect (it:lines text)))))
+    ;; other string types, results are fresh strings
+    (let ((base (coerce (nl "ab" "c") 'simple-base-string))
+          (fp (let ((text (nl "a" "bc" "dddd")))
+                (make-array (length text) :element-type 'character :fill-pointer 3 :initial-contents text))))
+      (is (equal '("ab" "c") (it:collect (it:lines base))))
+      (is (equal '("a" "b") (it:collect (it:lines fp)))))
+    (let* ((text (nl "ab" "cd")) (first-line (it:nth 0 (it:lines text))))
+      (setf (char first-line 0) #\z)
+      (is (string= (nl "ab" "cd") text)))
+    (is (hint-consistent-p (hint (it:lines (nl "a" "b"))) 2))
+    (is (equal '("a" "b") (take-list 2 (it:lines (nl "a" "b" "c")))))
+    (signals type-error (it:lines 42))))
+
+(test words-tests
+  (let ((text (format nil "  the quick~%~Cbrown   fox~C " #\Tab #\Return)))
+    (check-iterable (lambda () (it:words text)) '("the" "quick" "brown" "fox"))
+    (check-iterable (lambda () (it:words (make-string-input-stream text)))
+                    '("the" "quick" "brown" "fox") :single-pass t))
+  (check-iterable (lambda () (it:words "one")) '("one"))
+  (is (null (it:collect (it:words ""))))
+  (is (null (it:collect (it:words "    "))))
+  (is (null (it:collect (it:words (make-string-input-stream "  ")))))
+  (is (equal '("a" "b") (it:collect (it:words (coerce " a b " 'simple-base-string)))))
+  (is (equal '("x") (take-list 1 (it:words "x y z"))))
+  (with-input-from-string (st "alpha beta gamma")
+    (let ((c (it:cursor (it:words st))))
+      (is (equal '("alpha" t) (multiple-value-list (it:next c))))
+      (is (equal '("beta" "gamma") (fold-list c)))))
+  (is (hint-consistent-p (hint (it:words "a b c")) 3))
+  (signals type-error (it:words '(#\a))))
+
 (test seq-list
   (is (equal '(1 2 3) (it:collect (it:seq '(1 2 3)))))
   (is (null (it:collect (it:seq nil))))

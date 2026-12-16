@@ -246,6 +246,22 @@
   (is (equal '(1000 t) (mv-list (it:nth 1000 (it:range)))))
   (signals error (it:nth -1 '(1))))
 
+(test last-and-nth-on-vectors
+  ;; vectors are indexed directly; results match a traversal
+  (dolist (v (list #(a b c) "abc" (make-array 3 :element-type '(unsigned-byte 8) :initial-contents '(1 2 3))
+                   (make-array 5 :fill-pointer 3 :initial-contents '(x y z extra more))))
+    (let ((l (it:collect v)))
+      (is (equal (list (car (last l)) t) (mv-list (it:last-elt v))))
+      (dotimes (i 5)
+        (is (equal (if (< i 3) (list (cl:nth i l) t) '(nil nil)) (mv-list (it:nth i v)))))))
+  (is (equal '(nil nil) (mv-list (it:last-elt #()))))
+  (is (equal '(nil nil) (mv-list (it:last-elt ""))))
+  (is (equal '(nil nil) (mv-list (it:nth 0 #()))))
+  (is (equal '(nil nil) (mv-list (it:nth (expt 10 30) #(1 2)))))
+  (is (equal '(nil nil) (mv-list (it:last-elt (make-array 3 :fill-pointer 0)))))
+  (signals type-error (it:nth -1 #(1)))
+  (signals type-error (it:nth 1.5 #(1 2))))
+
 (test partition-tests
   (is (equal '((0 2 4) (1 3)) (mv-list (it:partition #'evenp (it:range 5)))))
   (is (equal '(nil nil) (mv-list (it:partition #'evenp nil))))

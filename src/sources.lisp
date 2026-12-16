@@ -1,4 +1,4 @@
-;;;; Sources: range, repeat, iterate, unfold, from-fn, once, empty, lines, chars,
+;;;; Sources: range, repeat, iterate, unfold, from-fn, once, empty, lines, words, chars,
 ;;;; and the SEQ methods for built-in collections.  See docs/PLAN.md.
 ;;;;
 ;;;; Every source captures its parameters at construction and creates its
@@ -126,14 +126,80 @@ UNFOLD, or make-seq with a :next opener."
                  :fold (lambda () (lambda (k) (declare (ignore k)) nil))
                  :size-hint (lambda () (values 0 0))))
 
-(defun lines (stream)
-  "Lines of the character input STREAM, read lazily with READ-LINE.  Single-pass."
-  (%stepper ((done nil))
-            (if done
-                (values nil nil)
-                (let ((line (read-line stream nil nil)))
-                  (if line (values line t) (progn (setf done t) (values nil nil)))))
-            :single-pass t))
+(defmacro %string-case ((var string) &body body)
+  "BODY with VAR bound to STRING, specialised for the common simple string types."
+  `(let ((,var ,string))
+     (typecase ,var
+       ((simple-array character (*)) ,@body)
+       (t (if (typep ,var 'simple-base-string)
+              (locally (declare (type simple-base-string ,var)) ,@body)
+              (%generic (locally (declare (string ,var)) ,@body)))))))
+
+(defun lines (source)
+  "Lines of SOURCE, without their newlines.  A string gives a re-iterable seq
+of fresh strings, split at #\\Newline.  As with READ-LINE, a final newline ends
+the last line rather than starting an empty one, so a string with or without a
+trailing newline gives the same lines, and the empty string gives none.  A
+character input stream is read lazily with READ-LINE (single-pass)."
+  (etypecase source
+    (string
+     (%string-case (s source)
+       (%stepper ((i 0) (n (length s)))
+                 (if (< i n)
+                     (let ((e (or (cl:position #\Newline s :start i) n)))
+                       (declare (fixnum e))
+                       (values (prog1 (subseq s i e) (setf i (1+ e))) t))
+                     (values nil nil))
+                 :declare ((fixnum i n))
+                 :size-hint (lambda () (let ((n (length s))) (values (min n 1) n))))))
+    (stream
+     (%stepper ((done nil))
+               (if done
+                   (values nil nil)
+                   (let ((line (read-line source nil nil)))
+                     (if line (values line t) (progn (setf done t) (values nil nil)))))
+               :single-pass t))))
+
+(declaim (inline %space-char-p))
+(defun %space-char-p (c)
+  "True for the ASCII whitespace characters: space, tab, newline, vertical tab,
+page (form feed) and return."
+  (case (char-code c) ((9 10 11 12 13 32) t)))
+
+(defun words (source)
+  "The words of SOURCE: its maximal runs of characters other than ASCII
+whitespace (space, tab, newline, vertical tab, page, return), as fresh strings.
+Like Haskell's words, leading, trailing and repeated whitespace yield no empty
+words.  A string gives a re-iterable seq; a character input stream is read
+lazily with READ-CHAR (single-pass)."
+  (etypecase source
+    (string
+     (%string-case (s source)
+       (%stepper ((i 0) (n (length s)))
+                 (let ((b (cl:position-if-not #'%space-char-p s :start (cl:min i n))))
+                   (if b
+                       (let ((e (or (cl:position-if #'%space-char-p s :start b) n)))
+                         (declare (fixnum b e))
+                         (setf i e)
+                         (values (subseq s b e) t))
+                       (progn (setf i n) (values nil nil))))
+                 :declare ((fixnum i n))
+                 :size-hint (lambda () (values 0 (ceiling (length s) 2))))))
+    (stream
+     (%stepper ((done nil)
+                (buf (make-array 16 :element-type 'character :adjustable t :fill-pointer 0)))
+               (if done
+                   (values nil nil)
+                   (progn
+                     (setf (fill-pointer buf) 0)
+                     (loop (let ((c (read-char source nil nil)))
+                             (cond ((null c) (setf done t) (return))
+                                   ((%space-char-p c) (when (> (fill-pointer buf) 0) (return)))
+                                   (t (vector-push-extend c buf)))))
+                     (if (> (fill-pointer buf) 0)
+                         (values (coerce buf 'simple-string) t)
+                         (values nil nil))))
+               :single-pass t))))
 
 (defun chars (stream)
   "Characters of the input STREAM, read lazily with READ-CHAR.  Single-pass."
@@ -181,11 +247,20 @@ vectors and strings have specialised fast paths.  Exact size hint."
 (defmethod seq ((h hash-table))
   "Iterate a hash table as (key . value) conses.  Each traversal snapshots the
 entries when it starts, so the table may be modified during iteration."
-  (%stepper ((cur (let ((entries '()))
-                    (maphash (lambda (key value) (push (cons key value) entries)) h)
-                    (nreverse entries))))
-            (if cur (values (pop cur) t) (values nil nil))
-            :declare ((list cur))
+  (%stepper ((n (hash-table-count h))
+             (keys (make-array n))
+             (vals (make-array n))
+             (i (let ((j 0))
+                  (declare (fixnum j))
+                  (maphash (lambda (key value)
+                             (setf (svref keys j) key (svref vals j) value)
+                             (incf j))
+                           h)
+                  0)))
+            (if (< i n)
+                (values (cons (svref keys i) (svref vals i)) (progn (incf i) t))
+                (values nil nil))
+            :declare ((fixnum n i) (simple-vector keys vals))
             :size-hint (lambda () (let ((n (hash-table-count h))) (values n n)))))
 
 #-sbcl

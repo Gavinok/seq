@@ -378,21 +378,28 @@ returns (values x ok), ok being NIL for an empty IT."
   (extremum key it #'>))
 
 (defun last-elt (it)
-  "The last element of IT: (values x t), or (values nil nil) when empty."
-  (let ((src (seq it)) (last nil) (found nil))
-    (%do-fold (x src) (setf last x found t))
-    (if found (values last t) (values nil nil))))
+  "The last element of IT: (values x t), or (values nil nil) when empty.  A
+vector is read at its last index, without a traversal."
+  (if (vectorp it)
+      (let ((len (length it)))
+        (if (> len 0) (values (%generic (aref it (1- len))) t) (values nil nil)))
+      (let ((src (seq it)) (last nil) (found nil))
+        (%do-fold (x src) (setf last x found t))
+        (if found (values last t) (values nil nil)))))
 
 (defun nth (n it)
   "The element of IT at zero-based index N: (values x t), or (values nil nil)
-when IT is shorter.  Takes at most N+1 elements."
-  (let ((src (seq it)) (i (%count-arg n 0 nil)))
+when IT is shorter.  Takes at most N+1 elements; a vector is indexed directly."
+  (let ((i (%count-arg n 0 nil)))
     (declare (fixnum i))
-    (block nth
-      (%do-fold (x src)
-        (when (zerop i) (return-from nth (values x t)))
-        (decf i))
-      (values nil nil))))
+    (if (vectorp it)
+        (if (< i (length it)) (values (%generic (aref it i)) t) (values nil nil))
+        (let ((src (seq it)))
+          (block nth
+            (%do-fold (x src)
+              (when (zerop i) (return-from nth (values x t)))
+              (decf i))
+            (values nil nil))))))
 
 (defun partition (pred it)
   "Split IT by PRED: (values matching-list other-list), each in original order."
