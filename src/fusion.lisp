@@ -539,6 +539,14 @@ lets the element through, and yields it."
 
 ;;; Consumers
 
+(defmacro with-fusion-context ((env &key split) &body body)
+  "Run BODY with the specials one fused expansion collects into bound fresh:
+the macroexpansion environment ENV, no inits or guards yet, and fast/slow
+splitting on when SPLIT is true.  Consumers and DO-SEQ both expand under it."
+  `(let ((*fusion-env* ,env) (*fusion-inits* nil) (*fusion-init-decls* nil)
+         (*fusion-split* ,split) (*fusion-guards* nil))
+     ,@body))
+
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defmacro define-fusion-consumer (name lambda-list &body body)
     "Register the fused expansion of consumer NAME and the compiler macro that uses it."
@@ -558,8 +566,7 @@ source that is not a recognizable chain).  ENV is the macroexpansion environment
     (let ((entry (and (consp form) (symbolp (car form))
                       (gethash (car form) *fusion-consumers*))))
       (when (and entry (arity-ok-p entry (ignore-errors (list-length (cdr form)))))
-        (let ((*fusion-env* env) (*fusion-inits* nil) (*fusion-init-decls* nil)
-              (*fusion-split* t) (*fusion-guards* nil))
+        (with-fusion-context (env :split t)
           (apply (first entry) (cdr form))))))
 
   (defun fuse-loop (src &key pre post decls body)
@@ -908,27 +915,26 @@ Returns NIL (decline) for keywords that cannot be fused."
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (defun fusion-expand-do-seq (var iterable body result &optional env)
     "The expansion of (DO-ITER (VAR ITERABLE RESULT) . BODY)."
-    (let ((*fusion-env* env) (*fusion-inits* nil) (*fusion-init-decls* nil)
-          (*fusion-split* nil) (*fusion-guards* nil)
-          (done (gensym "DONE")) (top (gensym "TOP")))
-      (multiple-value-bind (b d n)
-          (let ((*fusion-outer* t) (*fusion-top* top)) (fusion-expand iterable done))
-        (let ((decls '()) (forms body))
-          (loop while (and (consp (car forms)) (eq (caar forms) 'declare))
-                do (push (pop forms) decls))
-          `(block nil
-             (let* (,@b ,@(reverse *fusion-inits*))
-               (declare ,@d ,@(reverse *fusion-init-decls*))
-               (tagbody ,top
-                  (let ((,var ,n))
-                    (declare (ignorable ,var))
-                    ,@(nreverse decls)
-                    (tagbody ,@forms))
-                  (go ,top)
-                  ,done))
-             (let ((,var nil))
-               (declare (ignorable ,var))
-               ,result)))))))
+    (with-fusion-context (env :split nil)
+      (let ((done (gensym "DONE")) (top (gensym "TOP")))
+        (multiple-value-bind (b d n)
+            (let ((*fusion-outer* t) (*fusion-top* top)) (fusion-expand iterable done))
+          (let ((decls '()) (forms body))
+            (loop while (and (consp (car forms)) (eq (caar forms) 'declare))
+                  do (push (pop forms) decls))
+            `(block nil
+               (let* (,@b ,@(reverse *fusion-inits*))
+                 (declare ,@d ,@(reverse *fusion-init-decls*))
+                 (tagbody ,top
+                    (let ((,var ,n))
+                      (declare (ignorable ,var))
+                      ,@(nreverse decls)
+                      (tagbody ,@forms))
+                    (go ,top)
+                    ,done))
+               (let ((,var nil))
+                 (declare (ignorable ,var))
+                 ,result))))))))
 
 (defmacro do-seq ((var iterable &optional result) &body body &environment env)
   "Like DOLIST over any iterable, with an implicit NIL block: run BODY with VAR
