@@ -296,10 +296,7 @@ tested value is the last of it and, for substitutions, NEW is the first."
                              ((and bok (or (not aok) (funcall p (k bx) (k ax))))
                               (next b))
                              (t (next a))))))))
-       :size-hint (lambda ()
-                    (multiple-value-bind (alo ahi) (size-hint a)
-                      (multiple-value-bind (blo bhi) (size-hint b)
-                        (values (+ alo blo) (and ahi bhi (+ ahi bhi))))))))))
+       :size-hint (sum-hint (list a b))))))
 
 ;;; Two-sequence operations: search buffers seq arguments; mismatch is
 ;;; lazy and lock-step unless :from-end needs the end.

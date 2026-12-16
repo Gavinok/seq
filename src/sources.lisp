@@ -29,7 +29,7 @@ is exact for finite rational ranges."
          (%generic
            (%stepper ((cur a)) (values (prog1 cur (incf cur step)) t)
                      :declare ((integer cur))
-                     :size-hint (lambda () (values most-positive-fixnum nil))))))
+                     :size-hint #'%infinite-hint))))
       ;; finite fixnum progression; END+STEP fitting in a fixnum rules out overflow
       ((and (typep a 'fixnum) (typep b 'fixnum) (typep step 'fixnum)
             (typep (+ (the fixnum b) step) 'fixnum))
@@ -74,7 +74,7 @@ is exact for finite rational ranges."
                   :declare ((fixnum left))
                   :size-hint (lambda () (values n n))))
       (%stepper () (values x t)
-                :size-hint (lambda () (values most-positive-fixnum nil)))))
+                :size-hint #'%infinite-hint)))
 
 (defun iterate (f seed)
   "SEED, (F SEED), (F (F SEED)), ... forever.  F is called only when the next
@@ -84,7 +84,7 @@ element is requested."
     (%stepper ((cur seed) (first t))
               (progn (if first (setf first nil) (setf cur (funcall f cur)))
                      (values cur t))
-              :size-hint (lambda () (values most-positive-fixnum nil)))))
+              :size-hint #'%infinite-hint)))
 
 (defun unfold (f seed)
   "F is called with the current seed and returns (values element next-seed ok).

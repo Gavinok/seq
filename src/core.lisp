@@ -34,6 +34,10 @@ paths), so that the notes left are the ones worth reading."
   "A :SIZE-HINT function whose arithmetic is generic (see %GENERIC)."
   `(lambda () (%generic ,@body)))
 
+(defun %infinite-hint ()
+  "The :SIZE-HINT of an endless source."
+  (values most-positive-fixnum nil))
+
 (declaim (inline %count-arg))
 (defun %count-arg (n lower nil-ok)
   "Check that N is an integer >= LOWER (or NIL when NIL-OK, meaning no limit) and

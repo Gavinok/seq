@@ -50,6 +50,29 @@
           (when h (setf hi (if hi (cl:min hi h) h)))))
       (values lo hi))))
 
+(defun sum-hint (srcs)
+  "Hint for adapters that yield all of SRCS in turn: the bounds added up."
+  (%hint
+    (let ((lo 0) (hi 0))
+      (dolist (s srcs)
+        (multiple-value-bind (l h) (size-hint s)
+          (setf lo (cl:min most-positive-fixnum (+ lo l)))
+          (setf hi (and hi h (+ hi h)))))
+      (values lo hi))))
+
+(defun empty-or-unknown-hint (src)
+  "Hint for adapters that are empty when SRC is and otherwise of unknown size."
+  (lambda ()
+    (if (eql (nth-value 1 (size-hint src)) 0) (values 0 0) (values 0 nil))))
+
+(defmacro %bound-hint ((src var) form)
+  "Hint for adapters whose bounds follow from SRC's: FORM, a function of VAR,
+applied to each bound.  An unknown upper bound stays unknown."
+  (let ((f (gensym "F")))
+    `(%hint (multiple-value-bind (lo hi) (size-hint ,src)
+              (flet ((,f (,var) ,form))
+                (values (,f lo) (and hi (,f hi))))))))
+
 (defmacro %adapter ((x src &key state declare while flush (size-hint `(pass-hint ,src)))
                     &body step)
   "Build a one-source adapter over the seq SRC from a per-element STEP.
@@ -186,9 +209,7 @@ size hint is exact when that of IT is, or when IT is infinite."
   "Drop the first N elements of IT (lazily, when a traversal starts pulling)."
   (let ((src (seq it)) (k (%count-arg n 0 nil)))
     (%adapter (x src :state ((left k)) :declare ((fixnum left))
-                     :size-hint (%hint
-                                  (multiple-value-bind (lo hi) (size-hint src)
-                                    (values (cl:max 0 (- lo n)) (and hi (cl:max 0 (- hi n)))))))
+                     :size-hint (%bound-hint (src r) (cl:max 0 (- r n))))
       (if (> left 0) (decf left) (emit x)))))
 
 (defun enumerate (it)
@@ -218,10 +239,7 @@ positive integer."
   (let ((src (seq it)) (k (%count-arg n 1 nil)))
     (declare (fixnum k))
     (%adapter (x src :state ((c 0)) :declare ((fixnum c))
-                     :size-hint (%hint
-                                  (flet ((count-hint (r) (if (<= r 0) 0 (ceiling r n))))
-                                    (multiple-value-bind (lo hi) (size-hint src)
-                                      (values (count-hint lo) (and hi (count-hint hi)))))))
+                     :size-hint (%bound-hint (src r) (if (<= r 0) 0 (ceiling r n))))
       (if (zerop c)
           (progn (setf c (1- k)) (emit x))
           (decf c)))))
@@ -246,13 +264,7 @@ reaches it."
                (lambda (k) (declare (function k))
                  (loop while rest
                        do (funcall (the function (open-fold (pop rest))) k)))))
-     :size-hint (%hint
-                  (let ((lo 0) (hi 0))
-                    (dolist (s srcs)
-                      (multiple-value-bind (l h) (size-hint s)
-                        (setf lo (cl:min most-positive-fixnum (+ lo l)))
-                        (setf hi (and hi h (+ hi h)))))
-                    (values lo hi))))))
+     :size-hint (sum-hint srcs))))
 
 (defun zip (it &rest its)
   "Lazily yield lists of lock-step elements of IT and ITS, stopping at the
@@ -340,10 +352,7 @@ infinite.  To flatten one level of arbitrary iterables, use (FLAT-MAP #'IDENTITY
                                    (setf node (cdr node)))
                           (when node (funcall k node))))
                  (%with-fold (x fd) (walk x))))))
-   :size-hint (lambda ()
-                (multiple-value-bind (lo hi) (size-hint src)
-                  (declare (ignore lo))
-                  (if (eql hi 0) (values 0 0) (values 0 nil))))))
+   :size-hint (empty-or-unknown-hint src)))
 
 (defun tap (f it)
   "Lazily call F on each element as it passes through, for side effects."
@@ -412,9 +421,7 @@ COLLECT accepts."
         (let ((src (seq it)) (wrap (%grouper (if type-p type 'list))))
           (%adapter (x src :state ((buf '()) (c 0)) :declare ((fixnum c))
                            :flush (when buf (emit (%group wrap (nreverse buf))))
-                           :size-hint (%hint
-                                        (multiple-value-bind (lo hi) (size-hint src)
-                                          (values (ceiling lo n) (and hi (ceiling hi n))))))
+                           :size-hint (%bound-hint (src r) (ceiling r n)))
             (push x buf)
             (when (= (incf c) k)
               (let ((chunk (nreverse buf)))
@@ -464,10 +471,7 @@ overrides that: SEQ:SEQ or any type COLLECT accepts."
                        (dotimes (j n)
                          (push (svref ring (mod (+ head (- n 1 j)) n)) out))
                        (values (%group wrap out) t)))))))
-     :size-hint (%hint
-                  (multiple-value-bind (lo hi) (size-hint src)
-                    (flet ((f (r) (cl:max 0 (+ (- r n) 1))))
-                      (values (f lo) (and hi (f hi)))))))))
+     :size-hint (%bound-hint (src r) (cl:max 0 (+ (- r n) 1))))))
 
 (defun %split (match it remove-empty type type-p)
   "Groups of the elements of IT between elements satisfying MATCH."
@@ -560,10 +564,7 @@ once, so its first pass is buffered and replayed."
                          (let ((r (coerce (nreverse buf) 'simple-vector)))
                            (declare (simple-vector r))
                            (loop (loop for x across r do (funcall k x))))))))))
-     :size-hint (%hint
-                  (multiple-value-bind (lo hi) (size-hint src)
-                    (declare (ignore lo))
-                    (if (eql hi 0) (values 0 0) (values 0 nil)))))))
+     :size-hint (empty-or-unknown-hint src))))
 
 (defun dedup (it &key (test #'eql) key)
   "Drop consecutive duplicates: an element is dropped when TEST holds between
