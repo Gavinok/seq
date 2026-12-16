@@ -499,41 +499,34 @@ lets the element through, and yields it."
 (define-fusion-source %window (done seq sv ev ss strict)
   (let ((idx (gensym "IDX")) (e (gensym "E")) (x (gensym "X")) (again (gensym "AGAIN"))
         (out (gensym "OUT")) (exh (gensym "EXH")))
-    (if (fusion-recognize seq)
-        ;; A literal chain is a seq: no length to check against.
-        (multiple-value-bind (b d n) (let ((*fusion-outer* nil)) (fusion-expand seq done))
-          (fusion-defer ss `(%count-arg ,sv 0 nil) 'fixnum)
-          (fusion-defer e `(%window-end :chain ,ss ,ev ,strict) 'fixnum)
-          (fusion-defer idx 0 'fixnum)
-          (values b d
-                  `(let ((,x nil))
-                     (tagbody
-                      ,again
-                        (when (>= ,idx ,e) (go ,done))
-                        (setq ,x ,n)
-                        (setq ,idx (1+ ,idx))
-                        (when (<= ,idx ,ss) (go ,again)))
-                     ,x)))
-        (let ((sq (gensym "SQ")) (need (gensym "NEED")))
-          (fusion-defer ss `(%count-arg ,sv 0 nil) 'fixnum)
-          (fusion-defer e `(%window-end ,sq ,ss ,ev ,strict) 'fixnum)
-          (fusion-defer need `(%window-need ,sq ,ss ,ev ,strict) 'fixnum)
-          (fusion-defer idx 0 'fixnum)
-          (multiple-value-bind (b d n) (let ((*fusion-outer* nil)) (fusion-expand sq exh))
-            (values `((,sq ,seq) ,@b) d
-                    `(let ((,x nil))
-                       (tagbody
-                        ,again
-                          (when (>= ,idx ,e) (go ,done))
-                          (setq ,x ,n)
-                          (setq ,idx (1+ ,idx))
-                          (when (<= ,idx ,ss) (go ,again))
-                          (go ,out)
-                        ,exh
-                          (when (< ,idx ,need) (%bounds-error ,sq ,sv ,ev))
-                          (go ,done)
-                        ,out)
-                       ,x)))))))
+    (flet ((pull (n &rest tail)
+             ;; Pull from N, skipping until the index passes SS and stopping at E.
+             `(let ((,x nil))
+                (tagbody
+                 ,again
+                   (when (>= ,idx ,e) (go ,done))
+                   (setq ,x ,n)
+                   (setq ,idx (1+ ,idx))
+                   (when (<= ,idx ,ss) (go ,again))
+                   ,@tail)
+                ,x)))
+      (if (fusion-recognize seq)
+          ;; A literal chain is a seq: no length to check against.
+          (multiple-value-bind (b d n) (let ((*fusion-outer* nil)) (fusion-expand seq done))
+            (fusion-defer ss `(%count-arg ,sv 0 nil) 'fixnum)
+            (fusion-defer e `(%window-end :chain ,ss ,ev ,strict) 'fixnum)
+            (fusion-defer idx 0 'fixnum)
+            (values b d (pull n)))
+          (let ((sq (gensym "SQ")) (need (gensym "NEED")))
+            (fusion-defer ss `(%count-arg ,sv 0 nil) 'fixnum)
+            (fusion-defer e `(%window-end ,sq ,ss ,ev ,strict) 'fixnum)
+            (fusion-defer need `(%window-need ,sq ,ss ,ev ,strict) 'fixnum)
+            (fusion-defer idx 0 'fixnum)
+            (multiple-value-bind (b d n) (let ((*fusion-outer* nil)) (fusion-expand sq exh))
+              (values `((,sq ,seq) ,@b) d
+                      (pull n `(go ,out)
+                            exh `(when (< ,idx ,need) (%bounds-error ,sq ,sv ,ev)) `(go ,done)
+                            out))))))))
 
 ;;; Consumers
 
