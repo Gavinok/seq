@@ -25,13 +25,6 @@
 (in-package #:seq)
 (declaim (optimize (speed 3) (safety 1) (debug 1)))
 
-(defmacro %with-fold ((x fd) &body body)
-  "Call the fold function FD with a stack-allocated function of X running BODY."
-  (let ((s (gensym "S")))
-    `(flet ((,s (,x) ,@body))
-       (declare (dynamic-extent #',s))
-       (funcall (the function ,fd) #',s))))
-
 (defmacro %with-next ((nx src) &body body)
   "Bind NX to (OPEN-NEXT SRC), declared a function."
   `(let ((,nx (open-next ,src)))

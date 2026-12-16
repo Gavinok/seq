@@ -123,13 +123,17 @@ K on each element in order.  Stop early with a non-local exit from K."
         (funcall (the function of))
         (%fold-from-next (funcall (the function (%open-next it)))))))
 
+(defmacro %with-fold ((x fd) &body body)
+  "Call the fold function FD with a stack-allocated function of X running BODY."
+  (let ((s (gensym "S")))
+    `(flet ((,s (,x) ,@body))
+       (declare (dynamic-extent #',s))
+       (funcall (the function ,fd) #',s))))
+
 (defmacro %do-fold ((var it) &body body)
   "Traverse the SEQ IT through its FOLD path, running BODY for each element.
 Use RETURN-FROM an enclosing block to stop early."
-  (let ((k (gensym "K")))
-    `(flet ((,k (,var) ,@body))
-       (declare (dynamic-extent #',k))
-       (funcall (the function (open-fold ,it)) #',k))))
+  `(%with-fold (,var (open-fold ,it)) ,@body))
 
 ;;; Helper for sources whose traversal is one step form.
 
