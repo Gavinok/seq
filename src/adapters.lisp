@@ -257,18 +257,7 @@ reaches it."
 (defun zip (it &rest its)
   "Lazily yield lists of lock-step elements of IT and ITS, stopping at the
 shortest.  Sources after the first are not pulled once an earlier one ends."
-  (let ((srcs (cons (seq it) (cl:map 'list #'seq its))))
-    (make-seq
-     :sources srcs
-     :next (lambda ()
-             (let ((nxs (cl:map 'list #'open-next srcs)))
-               (lambda ()
-                 (let ((out '()))
-                   (dolist (nx nxs (values (nreverse out) t))
-                     (multiple-value-bind (x ok) (funcall (the function nx))
-                       (unless ok (return (values nil nil)))
-                       (push x out)))))))
-     :size-hint (min-hint srcs))))
+  (apply #'fmap #'list it its))
 
 (defun flat-map (f it)
   "Apply F to each element of IT, which must return an iterable, and yield the

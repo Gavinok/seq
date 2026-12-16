@@ -335,13 +335,9 @@ lets the element through, and yields it."
           (push n ns)))
       (values bs ds (apply call (nreverse ns))))))
 
+;; ZIP is FMAP with LIST.
 (define-fusion-source zip (done it &rest its)
-  (let ((bs '()) (ds '()) (ns '()))
-    (dolist (s (cons it its))
-      (multiple-value-bind (b d n) (fusion-expand s done)
-        (setf bs (append bs b) ds (append ds d))
-        (push n ns)))
-    (values bs ds `(list ,@(nreverse ns)))))
+  (funcall (first (gethash 'fmap *fusion-sources*)) done (list* '#'list it its)))
 
 (define-fusion-source filter (done p it)
   (multiple-value-bind (fb fd call) (fusion-fn-call p)
