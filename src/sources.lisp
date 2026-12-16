@@ -107,12 +107,7 @@ the end it is not called again.  For a re-iterable generator use ITERATE,
 UNFOLD, or make-seq with a :next opener."
   (let ((thunk (ensure-fn thunk)))
     (declare (function thunk))
-    (%stepper ((done nil))
-              (if done
-                  (values nil nil)
-                  (multiple-value-bind (x ok) (funcall thunk)
-                    (if ok (values x t) (progn (setf done t) (values nil nil)))))
-              :single-pass t)))
+    (%latched-stepper () (funcall thunk) :single-pass t)))
 
 (defun once (x)
   "A seq yielding X exactly once."
@@ -145,12 +140,8 @@ character input stream is read lazily with READ-LINE (single-pass)."
                  :declare ((fixnum i n))
                  :size-hint (lambda () (let ((n (length s))) (values (min n 1) n))))))
     (stream
-     (%stepper ((done nil))
-               (if done
-                   (values nil nil)
-                   (let ((line (read-line source nil nil)))
-                     (if line (values line t) (progn (setf done t) (values nil nil)))))
-               :single-pass t))))
+     (%latched-stepper () (let ((line (read-line source nil nil))) (values line line))
+                       :single-pass t))))
 
 (declaim (inline %space-char-p))
 (defun %space-char-p (c)
@@ -196,12 +187,8 @@ lazily with READ-CHAR (single-pass)."
 
 (defun chars (stream)
   "Characters of the input STREAM, read lazily with READ-CHAR.  Single-pass."
-  (%stepper ((done nil))
-            (if done
-                (values nil nil)
-                (let ((c (read-char stream nil nil)))
-                  (if c (values c t) (progn (setf done t) (values nil nil)))))
-            :single-pass t))
+  (%latched-stepper () (let ((c (read-char stream nil nil))) (values c c))
+                    :single-pass t))
 
 ;;; SEQ methods
 

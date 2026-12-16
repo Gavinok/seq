@@ -179,6 +179,18 @@ inline.  STEP must keep returning (values nil nil) once exhausted."
       :size-hint ,size-hint
       :single-pass ,single-pass)))
 
+(defmacro %latched-stepper ((&rest bindings) step &rest keys)
+  "Like %STEPPER, for a STEP that returns (values x ok) but must not run again
+once OK has been NIL (a thunk or a stream): the end is
+remembered and STEP is not called after it."
+  (let ((done (gensym "DONE")) (x (gensym "X")) (ok (gensym "OK")))
+    `(%stepper (,@bindings (,done nil))
+               (if ,done
+                   (values nil nil)
+                   (multiple-value-bind (,x ,ok) ,step
+                     (if ,ok (values ,x t) (progn (setf ,done t) (values nil nil)))))
+               ,@keys)))
+
 ;;; Cursors
 
 (defstruct (cursor (:constructor %make-cursor (nx hint))
