@@ -126,15 +126,6 @@ UNFOLD, or make-seq with a :next opener."
                  :fold (lambda () (lambda (k) (declare (ignore k)) nil))
                  :size-hint (lambda () (values 0 0))))
 
-(defmacro %string-case ((var string) &body body)
-  "BODY with VAR bound to STRING, specialised for the common simple string types."
-  `(let ((,var ,string))
-     (typecase ,var
-       ((simple-array character (*)) ,@body)
-       (t (if (typep ,var 'simple-base-string)
-              (locally (declare (type simple-base-string ,var)) ,@body)
-              (%generic (locally (declare (string ,var)) ,@body)))))))
-
 (defun lines (source)
   "Lines of SOURCE, without their newlines.  A string gives a re-iterable seq
 of fresh strings, split at #\\Newline.  As with READ-LINE, a final newline ends
@@ -143,7 +134,8 @@ trailing newline gives the same lines, and the empty string gives none.  A
 character input stream is read lazily with READ-LINE (single-pass)."
   (etypecase source
     (string
-     (%string-case (s source)
+     (%vector-case (s source :types ((simple-array character (*)) simple-base-string)
+                          :otherwise string)
        (%stepper ((i 0) (n (length s)))
                  (if (< i n)
                      (let ((e (or (cl:position #\Newline s :start i) n)))
@@ -174,7 +166,8 @@ words.  A string gives a re-iterable seq; a character input stream is read
 lazily with READ-CHAR (single-pass)."
   (etypecase source
     (string
-     (%string-case (s source)
+     (%vector-case (s source :types ((simple-array character (*)) simple-base-string)
+                          :otherwise string)
        (%stepper ((i 0) (n (length s)))
                  (let ((b (cl:position-if-not #'%space-char-p s :start (cl:min i n))))
                    (if b
@@ -221,28 +214,16 @@ lazily with READ-CHAR (single-pass)."
                          (let ((n (ignore-errors (list-length l))))
                            (if n (values n n) (values 0 nil))))))
 
-(defmacro %vector-seq (v type)
-  `(let ((vec ,v))
-     (declare (type ,type vec))
-     (%stepper ((i 0) (n (length vec)))
-               (if (< i n)
-                   (values (prog1 (aref vec i) (incf i)) t)
-                   (values nil nil))
-               :declare ((fixnum i n))
-               :size-hint (lambda () (let ((n (length vec))) (values n n))))))
-
 (defmethod seq ((v vector))
   "Iterate a vector (its length is read when each traversal starts); simple
 vectors and strings have specialised fast paths.  Exact size hint."
-  (typecase v
-    (simple-vector (%vector-seq v simple-vector))
-    ((simple-array character (*)) (%vector-seq v (simple-array character (*))))
-    ((simple-array (unsigned-byte 8) (*)) (%vector-seq v (simple-array (unsigned-byte 8) (*))))
-    ;; Not a TYPECASE clause: where BASE-CHAR is CHARACTER (CCL) it would be
-    ;; shadowed by the clause above, which is a compiler warning there.
-    (t (if (typep v 'simple-base-string)
-           (%vector-seq v simple-base-string)
-           (%generic (%vector-seq v vector))))))
+  (%vector-case (vec v)
+    (%stepper ((i 0) (n (length vec)))
+              (if (< i n)
+                  (values (prog1 (aref vec i) (incf i)) t)
+                  (values nil nil))
+              :declare ((fixnum i n))
+              :size-hint (lambda () (let ((n (length vec))) (values n n))))))
 
 (defmethod seq ((h hash-table))
   "Iterate a hash table as (key . value) conses.  Each traversal snapshots the

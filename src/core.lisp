@@ -135,6 +135,28 @@ K on each element in order.  Stop early with a non-local exit from K."
 Use RETURN-FROM an enclosing block to stop early."
   `(%with-fold (,var (open-fold ,it)) ,@body))
 
+;;; Specialising code on the common vector types.
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter *fast-vector-types*
+    '(simple-vector (simple-array character (*)) (simple-array (unsigned-byte 8) (*))
+      simple-base-string)
+    "The vector types that %VECTOR-CASE compiles a specialised copy of its body for."))
+
+(defmacro %vector-case ((var form &key (types '*fast-vector-types*) (otherwise 'vector)) &body body)
+  "Evaluate FORM and run BODY with VAR bound to it and declared of the first of
+TYPES (a list, or the symbol naming one) that it belongs to, else OTHERWISE
+\(compiled generically, see %GENERIC).  VAR is bound afresh in each copy, so closures
+in BODY see the declared type.  Tested with TYPEP in order rather than with
+TYPECASE: where BASE-CHAR is CHARACTER (CCL) a TYPECASE clause for
+SIMPLE-BASE-STRING would be shadowed, which is a compiler warning there."
+  (let ((v (gensym "V"))
+        (types (if (symbolp types) (symbol-value types) types)))
+    (flet ((copy (type) `(let ((,var ,v)) (declare (type ,type ,var)) ,@body)))
+      `(let ((,v ,form))
+         (cond ,@(loop for type in types collect `((typep ,v ',type) ,(copy type)))
+               (t (%generic ,(copy otherwise))))))))
+
 ;;; Helper for sources whose traversal is one step form.
 
 (defmacro %stepper ((&rest bindings) step &key declare size-hint single-pass)

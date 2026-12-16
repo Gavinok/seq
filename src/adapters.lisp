@@ -383,35 +383,11 @@ STATE is a list of LET* bindings made for each traversal, after VEC (IT) and LEN
 pull and returns (values group t) or (values nil nil), advancing STATE itself;
 the :FOLD side is derived from it.  SIZE-HINT is a form returning the two hint
 values, in scope of VEC and LEN (read when the hint is asked for)."
-  (let ((v (gensym "V")) (st (gensym "STEP")) (k (gensym "K"))
-        (g (gensym "G")) (ok (gensym "OK")))
-    (flet ((one (type)
-             `(let ((vec ,v))
-                (declare (type ,type vec))
-                (make-seq
-                 :next (lambda ()
-                         (let* ((len (length vec)) ,@state)
-                           (declare (fixnum len) ,@declare)
-                           (lambda () ,@step)))
-                 :fold (lambda ()
-                         (let* ((len (length vec)) ,@state)
-                           (declare (fixnum len) ,@declare)
-                           (flet ((,st () ,@step))
-                             (declare (inline ,st))
-                             (lambda (,k)
-                               (declare (function ,k))
-                               (loop (multiple-value-bind (,g ,ok) (,st)
-                                       (unless ,ok (return))
-                                       (funcall ,k ,g)))))))
-                 :size-hint (lambda () (%generic (let ((len (length vec))) ,size-hint)))))))
-      `(let ((,v ,it))
-         (typecase ,v
-           (simple-vector ,(one 'simple-vector))
-           ((simple-array character (*)) ,(one '(simple-array character (*))))
-           ((simple-array (unsigned-byte 8) (*)) ,(one '(simple-array (unsigned-byte 8) (*))))
-           (t (if (typep ,v 'simple-base-string)
-                  ,(one 'simple-base-string)
-                  (%generic ,(one 'vector)))))))))
+  `(%vector-case (vec ,it)
+     (%stepper ((len (length vec)) ,@state)
+               (progn ,@step)
+               :declare ((fixnum len) ,@declare)
+               :size-hint (lambda () (%generic (let ((len (length vec))) ,size-hint))))))
 
 (defun %grouper (type)
   "The conversion applied to each list group for the :TYPE argument TYPE: NIL
