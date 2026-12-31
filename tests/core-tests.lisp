@@ -16,7 +16,7 @@
   (check-iterable (lambda () (counter-seq 5 :fold t)) '(0 1 2 3 4))
   (check-iterable (lambda () (counter-seq 0)) '())
   (check-iterable (lambda () (counter-seq 4 :single-pass t)) '(0 1 2 3) :single-pass t)
-  (signals type-error (it:make-seq :next 3))
+  (signals type-error (it:make-seq :next (opaque 3)))
   (signals error (it:make-seq)))
 
 (test openers-run-per-traversal
@@ -90,7 +90,7 @@
   (is (equal '(0 nil) (hint (counter-seq 3))))
   (is (equal '(2 2) (hint (it:make-seq :next (lambda () (lambda () (values nil nil)))
                                             :size-hint (lambda () (values 2 2))))))
-  (signals type-error (it:size-hint '(1 2))))
+  (signals type-error (it:size-hint (opaque '(1 2)))))
 
 ;;; Cursors
 

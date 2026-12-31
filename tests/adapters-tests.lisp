@@ -58,7 +58,7 @@
   ;; never pulls beyond n
   (is (= 3 (counting (n) (it:collect (it:take 3 (it:fmap (lambda (x) (funcall n) x) (it:range)))))))
   (is (= 0 (counting (n) (it:collect (it:take 0 (it:fmap (lambda (x) (funcall n) x) (it:range)))))))
-  (signals error (it:take -1 '(1))))
+  (signals error (it:take (opaque -1) '(1))))
 
 (test take-while-tests
   (check-iterable (lambda () (it:take-while (lambda (x) (< x 5)) (it:range 20))) '(0 1 2 3 4))
@@ -102,7 +102,7 @@
   (is (equal '(4 4) (hint (it:step-by 3 (it:range 10)))))
   (is (equal '(1 1) (hint (it:step-by 3 (it:range 1)))))
   (is (equal '(0 0) (hint (it:step-by 3 (it:empty)))))
-  (signals error (it:step-by 0 '(1))))
+  (signals error (it:step-by (opaque 0) '(1))))
 
 (test chain-tests
   (check-iterable (lambda () (it:chain '(1 2) (it:range 3) #(7 8))) '(1 2 0 1 2 7 8))
@@ -243,7 +243,7 @@ return an equivalent implementation type (EXT:BYTE8 on ECL), so compare types."
   (check-prefix (lambda () (it:chunks 3 (it:range))) '((0 1 2) (3 4 5)))
   (is (equal '(3 3) (hint (it:chunks 2 (it:range 5)))))
   (is (= 2 (counting (n) (take-list 1 (it:chunks 2 (it:fmap (lambda (x) (funcall n) x) (it:range)))))))
-  (signals error (it:chunks 0 '(1)))
+  (signals error (it:chunks (opaque 0) '(1)))
   ;; :type
   (is (equal '("ab" "c") (it:collect (it:chunks 2 "abc"))))
   (is (equal '((#\a #\b) (#\c)) (it:collect (it:chunks 2 "abc" :type 'list))))
@@ -283,7 +283,7 @@ return an equivalent implementation type (EXT:BYTE8 on ECL), so compare types."
   (is (equal '(4 4) (hint (it:windows 2 (it:range 5)))))
   (is (equal '(0 0) (hint (it:windows 9 (it:range 5)))))
   (is (= 3 (counting (n) (take-list 1 (it:windows 3 (it:fmap (lambda (x) (funcall n) x) (it:range)))))))
-  (signals error (it:windows 0 '(1)))
+  (signals error (it:windows (opaque 0) '(1)))
   ;; :type
   (is (equal '("ab" "bc") (it:collect (it:windows 2 "abc"))))
   (is (equal '((#\a #\b) (#\b #\c)) (it:collect (it:windows 2 "abc" :type 'list))))

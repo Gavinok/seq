@@ -244,7 +244,7 @@
   (is (equal '(nil nil) (mv-list (it:nth 2 '(a b)))))
   (is (equal '(nil nil) (mv-list (it:nth 0 nil))))
   (is (equal '(1000 t) (mv-list (it:nth 1000 (it:range)))))
-  (signals error (it:nth -1 '(1))))
+  (signals error (it:nth (opaque -1) '(1))))
 
 (test last-and-nth-on-vectors
   ;; vectors are indexed directly; results match a traversal
@@ -259,8 +259,8 @@
   (is (equal '(nil nil) (mv-list (it:nth 0 #()))))
   (is (equal '(nil nil) (mv-list (it:nth (expt 10 30) #(1 2)))))
   (is (equal '(nil nil) (mv-list (it:last-elt (make-array 3 :fill-pointer 0)))))
-  (signals type-error (it:nth -1 #(1)))
-  (signals type-error (it:nth 1.5 #(1 2))))
+  (signals type-error (it:nth (opaque -1) #(1)))
+  (signals type-error (it:nth (opaque 1.5) #(1 2))))
 
 (test partition-tests
   (is (equal '((0 2 4) (1 3)) (mv-list (it:partition #'evenp (it:range 5)))))

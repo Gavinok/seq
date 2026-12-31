@@ -146,7 +146,7 @@
       (is (string= (nl "ab" "cd") text)))
     (is (hint-consistent-p (hint (it:lines (nl "a" "b"))) 2))
     (is (equal '("a" "b") (take-list 2 (it:lines (nl "a" "b" "c")))))
-    (signals type-error (it:lines 42))))
+    (signals type-error (it:lines (opaque 42)))))
 
 (test words-tests
   (let ((text (format nil "  the quick~%~Cbrown   fox~C " #\Tab #\Return)))
@@ -164,7 +164,7 @@
       (is (equal '("alpha" t) (multiple-value-list (it:next c))))
       (is (equal '("beta" "gamma") (fold-list c)))))
   (is (hint-consistent-p (hint (it:words "a b c")) 3))
-  (signals type-error (it:words '(#\a))))
+  (signals type-error (it:words (opaque '(#\a)))))
 
 (test seq-list
   (is (equal '(1 2 3) (it:collect (it:seq '(1 2 3)))))

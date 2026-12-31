@@ -8,6 +8,9 @@
 (in-package #:seq)
 (declaim (optimize (speed 3) (safety 1) (debug 1)))
 
+(declaim (ftype (function (&optional (or real null) (or real null) real)
+                          (values seq &optional))
+                range))
 (defun range (&optional (start nil start-p) (end nil end-p) (step 1))
   "Arithmetic progression.  (range) counts 0, 1, 2, ... forever; (range END)
 yields 0 .. END-1; (range START END &optional STEP) yields START, START+STEP, ...
@@ -65,17 +68,25 @@ is exact for finite rational ranges."
                                       (n (values n n))
                                       (t (values 0 nil)))))))))))
 
+(declaim (ftype (function (t &optional (or null unsigned-byte))
+                          (values seq &optional))
+                repeat))
 (defun repeat (x &optional n)
   "X forever, or N times when N is given.  Exact size hint when N is given."
-  (if n
-      (let ((k (%count-arg n 0 nil)))
-        (%stepper ((left k))
-                  (if (> left 0) (progn (decf left) (values x t)) (values nil nil))
-                  :declare ((fixnum left))
-                  :size-hint (lambda () (values n n))))
-      (%stepper () (values x t)
-                :size-hint (lambda () (values most-positive-fixnum nil)))))
+  (declare #+sbcl (sb-ext:muffle-conditions sb-ext:compiler-note))  ; entry check: see %UNMUFFLED
+  (%unmuffled
+    (if n
+        (let ((k (%count-arg n 0 nil)))
+          (%stepper ((left k))
+                    (if (> left 0) (progn (decf left) (values x t)) (values nil nil))
+                    :declare ((fixnum left))
+                    :size-hint (lambda () (values n n))))
+        (%stepper () (values x t)
+                  :size-hint (lambda () (values most-positive-fixnum nil))))))
 
+(declaim (ftype (function (function-designator t)
+                          (values seq &optional))
+                iterate))
 (defun iterate (f seed)
   "SEED, (F SEED), (F (F SEED)), ... forever.  F is called only when the next
 element is requested."
@@ -86,6 +97,9 @@ element is requested."
                      (values cur t))
               :size-hint (lambda () (values most-positive-fixnum nil)))))
 
+(declaim (ftype (function (function-designator t)
+                          (values seq &optional))
+                unfold))
 (defun unfold (f seed)
   "F is called with the current seed and returns (values element next-seed ok).
 Iteration stops, for good, the first time OK is nil."
@@ -99,6 +113,9 @@ Iteration stops, for good, the first time OK is nil."
                         (progn (setf s ns) (values el t))
                         (progn (setf done t) (values nil nil))))))))
 
+(declaim (ftype (function (function-designator)
+                          (values seq &optional))
+                from-fn))
 (defun from-fn (thunk)
   "Single-pass seq whose NEXT is THUNK: a function of no arguments
 returning (values x t), or (values nil nil) at the end.  Note that a thunk
@@ -114,12 +131,18 @@ UNFOLD, or make-seq with a :next opener."
                     (if ok (values x t) (progn (setf done t) (values nil nil)))))
               :single-pass t)))
 
+(declaim (ftype (function (t)
+                          (values seq &optional))
+                once))
 (defun once (x)
   "A seq yielding X exactly once."
   (%stepper ((done nil))
             (if done (values nil nil) (progn (setf done t) (values x t)))
             :size-hint (lambda () (values 1 1))))
 
+(declaim (ftype (function ()
+                          (values seq &optional))
+                empty))
 (defun empty ()
   "A seq yielding nothing."
   (make-seq :next (lambda () (lambda () (values nil nil)))
@@ -128,13 +151,21 @@ UNFOLD, or make-seq with a :next opener."
 
 (defmacro %string-case ((var string) &body body)
   "BODY with VAR bound to STRING, specialised for the common simple string types."
-  `(let ((,var ,string))
-     (typecase ,var
-       ((simple-array character (*)) ,@body)
-       (t (if (typep ,var 'simple-base-string)
-              (locally (declare (type simple-base-string ,var)) ,@body)
-              (%generic (locally (declare (string ,var)) ,@body)))))))
+  ;; Each branch rebinds VAR to a fresh, exactly typed variable: narrowing the
+  ;; outer variable leaves SBCL intersecting with the caller's declared type
+  ;; (e.g. (OR STRING STREAM)), which defeats the specialisation.
+  (let ((tmp (gensym "STRING")))
+    `(let ((,tmp ,string))
+       (typecase ,tmp
+         ((simple-array character (*))
+          (let ((,var ,tmp)) (declare (type (simple-array character (*)) ,var)) ,@body))
+         (simple-base-string
+          (let ((,var ,tmp)) (declare (type simple-base-string ,var)) ,@body))
+         (t (%generic (let ((,var ,tmp)) (declare (string ,var)) ,@body)))))))
 
+(declaim (ftype (function ((or string stream))
+                          (values seq &optional))
+                lines))
 (defun lines (source)
   "Lines of SOURCE, without their newlines.  A string gives a re-iterable seq
 of fresh strings, split at #\\Newline.  As with READ-LINE, a final newline ends
@@ -166,6 +197,9 @@ character input stream is read lazily with READ-LINE (single-pass)."
 page (form feed) and return."
   (case (char-code c) ((9 10 11 12 13 32) t)))
 
+(declaim (ftype (function ((or string stream))
+                          (values seq &optional))
+                words))
 (defun words (source)
   "The words of SOURCE: its maximal runs of characters other than ASCII
 whitespace (space, tab, newline, vertical tab, page, return), as fresh strings.
@@ -201,6 +235,9 @@ lazily with READ-CHAR (single-pass)."
                          (values nil nil))))
                :single-pass t))))
 
+(declaim (ftype (function (stream)
+                          (values seq &optional))
+                chars))
 (defun chars (stream)
   "Characters of the input STREAM, read lazily with READ-CHAR.  Single-pass."
   (%stepper ((done nil))

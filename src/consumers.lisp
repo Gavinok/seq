@@ -6,6 +6,9 @@
 (in-package #:seq)
 (declaim (optimize (speed 3) (safety 1) (debug 1)))
 
+(declaim (ftype (function (function-designator t iterable)
+                          (values t &optional))
+                fold))
 (defun fold (f init it)
   "Left fold: (F acc x) for each element of IT, starting from INIT.  Returns the final accumulator."
   (let ((f (ensure-fn f)) (acc init) (src (seq it)))
@@ -13,6 +16,9 @@
     (%do-fold (x src) (setf acc (funcall f acc x)))
     acc))
 
+(declaim (ftype (function (function-designator iterable)
+                          (values null &optional))
+                for-each))
 (defun for-each (f it)
   "Call F on every element of IT for effect.  Returns NIL."
   (let ((f (ensure-fn f)) (src (seq it)))
@@ -35,6 +41,9 @@
         (incf i))
       (if (= i (length v)) v (subseq v 0 i)))))
 
+(declaim (ftype (function (iterable &optional type-specifier)
+                          (values (or sequence hash-table) &optional))
+                collect))
 (defun collect (it &optional (type 'list))
   "Collect the elements of IT into a sequence of TYPE: LIST (the default),
 VECTOR or SIMPLE-VECTOR (a simple-vector), STRING, HASH-TABLE (elements must be
@@ -67,18 +76,27 @@ in fusion.lisp, and CCL rejects the declaration where COLLECT is still unknown."
   (declare (notinline collect))
   (collect group type))
 
+(declaim (ftype (function (iterable)
+                          (values number &optional))
+                sum))
 (defun sum (it)
   "Sum of the elements of IT; 0 when empty."
   (let ((acc 0) (src (seq it)))
     (%generic (%do-fold (x src) (setf acc (+ acc (the number x)))))
     acc))
 
+(declaim (ftype (function (iterable)
+                          (values number &optional))
+                product))
 (defun product (it)
   "Product of the elements of IT; 1 when empty."
   (let ((acc 1) (src (seq it)))
     (%generic (%do-fold (x src) (setf acc (* acc (the number x)))))
     acc))
 
+(declaim (ftype (function (iterable)
+                          (values index &optional))
+                size))
 (defun size (it)
   "Number of elements of IT, counted by one traversal (a cursor counts what is
 left and is consumed).  Unlike CL:LENGTH, works on any iterable and never uses
@@ -183,9 +201,16 @@ BOTH is true when :TEST and :TEST-NOT were both supplied."
                     (lambda (x) (not (funcall test-not item x)))))
         (t (lambda (x) (%generic (eql item x))))))
 
+(declaim (ftype (function (function-designator generalized-boolean)
+                          (values function &optional))
+                %pred-matcher))
 (defun %pred-matcher (pred negate)
-  (if negate (complement (ensure-fn pred)) (ensure-fn pred)))
+  (let ((f (ensure-fn pred)))
+    (if negate (lambda (x) (not (funcall f x))) f)))
 
+(declaim (ftype (function (function function-designator)
+                          (values function &optional))
+                %keyed))
 (defun %keyed (match key)
   "MATCH applied to (KEY x), or MATCH itself when KEY is NIL."
   (declare (function match))
@@ -229,6 +254,11 @@ BOTH is true when :TEST and :TEST-NOT were both supplied."
           (%scan seq start end nil t #'visit)))
     n))
 
+(declaim (ftype (function (t iterable &key (:key function-designator) (:test function-designator)
+                           (:test-not function-designator) (:start index) (:end (or null index))
+                           (:from-end generalized-boolean))
+                          (values t boolean &optional))
+                find))
 (defun find (item seq &key key (test nil test-p) (test-not nil test-not-p)
             (start 0) end from-end)
   "Like CL:FIND, but SEQ may be any iterable.  Returns (values element found-p),
@@ -238,48 +268,88 @@ seq is scanned and the last match kept."
       (%find-core (%item-matcher item test test-not (and test-p test-not-p)) key seq start end from-end)
     (values x found)))
 
+(declaim (ftype (function (function-designator iterable &key (:key function-designator)
+                           (:start index) (:end (or null index)) (:from-end generalized-boolean))
+                          (values t boolean &optional))
+                find-if))
 (defun find-if (pred seq &key key (start 0) end from-end)
   "Like CL:FIND-IF, but SEQ may be any iterable.  Returns (values element found-p)."
   (multiple-value-bind (x found) (%find-core (%pred-matcher pred nil) key seq start end from-end)
     (values x found)))
 
+(declaim (ftype (function (function-designator iterable &key (:key function-designator)
+                           (:start index) (:end (or null index)) (:from-end generalized-boolean))
+                          (values t boolean &optional))
+                find-if-not))
 (defun find-if-not (pred seq &key key (start 0) end from-end)
   "Like CL:FIND-IF-NOT, but SEQ may be any iterable.  Returns (values element found-p)."
   (multiple-value-bind (x found) (%find-core (%pred-matcher pred t) key seq start end from-end)
     (values x found)))
 
+(declaim (ftype (function (t iterable &key (:key function-designator) (:test function-designator)
+                           (:test-not function-designator) (:start index) (:end (or null index))
+                           (:from-end generalized-boolean))
+                          (values (or null index) &optional))
+                position))
 (defun position (item seq &key key (test nil test-p) (test-not nil test-not-p)
                 (start 0) end from-end)
   "Like CL:POSITION, but SEQ may be any iterable.  The index is relative to the
 start of SEQ, not to :START."
   (nth-value 2 (%find-core (%item-matcher item test test-not (and test-p test-not-p)) key seq start end from-end)))
 
+(declaim (ftype (function (function-designator iterable &key (:key function-designator)
+                           (:start index) (:end (or null index)) (:from-end generalized-boolean))
+                          (values (or null index) &optional))
+                position-if))
 (defun position-if (pred seq &key key (start 0) end from-end)
   "Like CL:POSITION-IF, but SEQ may be any iterable.  The index is relative to the
 start of SEQ, not to :START."
   (nth-value 2 (%find-core (%pred-matcher pred nil) key seq start end from-end)))
 
+(declaim (ftype (function (function-designator iterable &key (:key function-designator)
+                           (:start index) (:end (or null index)) (:from-end generalized-boolean))
+                          (values (or null index) &optional))
+                position-if-not))
 (defun position-if-not (pred seq &key key (start 0) end from-end)
   "Like CL:POSITION-IF-NOT, but SEQ may be any iterable.  The index is relative to
 the start of SEQ, not to :START."
   (nth-value 2 (%find-core (%pred-matcher pred t) key seq start end from-end)))
 
+(declaim (ftype (function (t iterable &key (:key function-designator) (:test function-designator)
+                           (:test-not function-designator) (:start index) (:end (or null index))
+                           (:from-end generalized-boolean))
+                          (values index &optional))
+                count))
 (defun count (item seq &key key (test nil test-p) (test-not nil test-not-p)
              (start 0) end from-end)
   "Like CL:COUNT, but SEQ may be any iterable (:FROM-END is accepted and has no effect)."
   (declare (ignore from-end))
   (%count-core (%item-matcher item test test-not (and test-p test-not-p)) key seq start end))
 
+(declaim (ftype (function (function-designator iterable &key (:key function-designator)
+                           (:start index) (:end (or null index)) (:from-end generalized-boolean))
+                          (values index &optional))
+                count-if))
 (defun count-if (pred seq &key key (start 0) end from-end)
   "Like CL:COUNT-IF, but SEQ may be any iterable (:FROM-END is accepted and has no effect)."
   (declare (ignore from-end))
   (%count-core (%pred-matcher pred nil) key seq start end))
 
+(declaim (ftype (function (function-designator iterable &key (:key function-designator)
+                           (:start index) (:end (or null index)) (:from-end generalized-boolean))
+                          (values index &optional))
+                count-if-not))
 (defun count-if-not (pred seq &key key (start 0) end from-end)
   "Like CL:COUNT-IF-NOT, but SEQ may be any iterable (:FROM-END is accepted and has no effect)."
   (declare (ignore from-end))
   (%count-core (%pred-matcher pred t) key seq start end))
 
+;; Several values: (F) on an empty range may return any number.
+(declaim (ftype (function (function-designator iterable &key (:key function-designator)
+                           (:from-end generalized-boolean) (:start index) (:end (or null index))
+                           (:initial-value t))
+                          (values &rest t))
+                reduce))
 (defun reduce (f seq &key key from-end (start 0) end (initial-value nil iv-p))
   "Like CL:REDUCE, but SEQ may be any iterable.  :KEY is applied to the elements
 \(not to :INITIAL-VALUE).  An empty range without :INITIAL-VALUE returns (F).
@@ -312,6 +382,9 @@ the range into a vector, which takes O(n) memory."
                 (if found (setq acc (funcall f acc x)) (setq acc x found t))))
           (if found acc (funcall f))))))
 
+(declaim (ftype (function ((or null type-specifier) function-designator iterable &rest iterable)
+                          (values (or null sequence seq hash-table) &optional))
+                map))
 (defun map (result-type f seq &rest seqs)
   "Like CL:MAP, but the sequences may be any iterables.  RESULT-TYPE NIL calls F
 for effect and returns NIL; SEQ:SEQ returns a lazy seq (see FMAP);
@@ -325,6 +398,9 @@ a sequence type specifier).  Stops at the shortest input."
         (t (collect (apply #'fmap f seq seqs) result-type))))
 ;;; SOME/EVERY/NOTANY/NOTEVERY: one iterable is walked directly; several are
 ;;; zipped by FMAP (stopping at the shortest) and the results tested.
+(declaim (ftype (function (function-designator iterable &rest iterable)
+                          (values t &optional))
+                some))
 (defun some (predicate seq &rest seqs)
   "Like CL:SOME, but the sequences may be any iterables: the first non-nil
 result of PREDICATE on lock-step elements, or NIL.  Stops at the first hit."
@@ -336,6 +412,9 @@ result of PREDICATE on lock-step elements, or NIL.  Stops at the first hit."
           (%do-fold (x src) (let ((v (funcall p x))) (when v (return-from some v))))
           nil))))
 
+(declaim (ftype (function (function-designator iterable &rest iterable)
+                          (values boolean &optional))
+                every))
 (defun every (predicate seq &rest seqs)
   "Like CL:EVERY, but the sequences may be any iterables: T unless PREDICATE
 returns NIL on some lock-step elements.  Stops at the first failure."
@@ -347,14 +426,23 @@ returns NIL on some lock-step elements.  Stops at the first failure."
           (%do-fold (x src) (unless (funcall p x) (return-from every nil)))
           t))))
 
+(declaim (ftype (function (function-designator iterable &rest iterable)
+                          (values boolean &optional))
+                notany))
 (defun notany (predicate seq &rest seqs)
   "Like CL:NOTANY, but the sequences may be any iterables."
   (not (apply #'some predicate seq seqs)))
 
+(declaim (ftype (function (function-designator iterable &rest iterable)
+                          (values boolean &optional))
+                notevery))
 (defun notevery (predicate seq &rest seqs)
   "Like CL:NOTEVERY, but the sequences may be any iterables."
   (not (apply #'every predicate seq seqs)))
 
+(declaim (ftype (function (function-designator iterable function)
+                          (values t boolean &optional))
+                extremum))
 (defun extremum (key it better)
   "The element of IT whose KEY (NIL for the element itself) is best by the
 numeric comparison BETTER; the first wins ties.  Returns (values x ok)."
@@ -367,16 +455,25 @@ numeric comparison BETTER; the first wins ties.  Returns (values x ok)."
           (setf best x best-key kx found t))))
     (if found (values best t) (values nil nil))))
 
+(declaim (ftype (function (iterable &key (:key function-designator))
+                          (values t boolean &optional))
+                minimum))
 (defun minimum (it &key key)
   "Element of IT with the smallest KEY (default: itself) under numeric <;
 returns (values x ok), ok being NIL for an empty IT."
   (extremum key it #'<))
 
+(declaim (ftype (function (iterable &key (:key function-designator))
+                          (values t boolean &optional))
+                maximum))
 (defun maximum (it &key key)
   "Element of IT with the largest KEY (default: itself) under numeric >;
 returns (values x ok), ok being NIL for an empty IT."
   (extremum key it #'>))
 
+(declaim (ftype (function (iterable)
+                          (values t boolean &optional))
+                last-elt))
 (defun last-elt (it)
   "The last element of IT: (values x t), or (values nil nil) when empty.  A
 vector is read at its last index, without a traversal."
@@ -387,20 +484,28 @@ vector is read at its last index, without a traversal."
         (%do-fold (x src) (setf last x found t))
         (if found (values last t) (values nil nil)))))
 
+(declaim (ftype (function (unsigned-byte iterable)
+                          (values t boolean &optional))
+                nth))
 (defun nth (n it)
   "The element of IT at zero-based index N: (values x t), or (values nil nil)
 when IT is shorter.  Takes at most N+1 elements; a vector is indexed directly."
-  (let ((i (%count-arg n 0 nil)))
-    (declare (fixnum i))
-    (if (vectorp it)
-        (if (< i (length it)) (values (%generic (aref it i)) t) (values nil nil))
-        (let ((src (seq it)))
-          (block nth
-            (%do-fold (x src)
-              (when (zerop i) (return-from nth (values x t)))
-              (decf i))
-            (values nil nil))))))
+  (declare #+sbcl (sb-ext:muffle-conditions sb-ext:compiler-note))  ; entry check: see %UNMUFFLED
+  (%unmuffled
+    (let ((i (%count-arg n 0 nil)))
+      (declare (fixnum i))
+      (if (vectorp it)
+          (if (< i (length it)) (values (%generic (aref it i)) t) (values nil nil))
+          (let ((src (seq it)))
+            (block nth
+              (%do-fold (x src)
+                (when (zerop i) (return-from nth (values x t)))
+                (decf i))
+              (values nil nil)))))))
 
+(declaim (ftype (function (function-designator iterable)
+                          (values list list &optional))
+                partition))
 (defun partition (pred it)
   "Split IT by PRED: (values matching-list other-list), each in original order."
   (let ((p (ensure-fn pred)) (src (seq it)) (yes '()) (no '()))
