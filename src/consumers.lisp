@@ -323,7 +323,7 @@ the start of SEQ, not to :START."
 (defun count (item seq &key key (test nil test-p) (test-not nil test-not-p)
              (start 0) end from-end)
   "Like CL:COUNT, but SEQ may be any iterable (:FROM-END is accepted and has no effect)."
-  (declare (ignore from-end))
+  (declare (ignorable from-end))
   (%count-core (%item-matcher item test test-not (and test-p test-not-p)) key seq start end))
 
 (declaim (ftype (function (function-designator iterable &key (:key function-designator)
@@ -332,7 +332,7 @@ the start of SEQ, not to :START."
                 count-if))
 (defun count-if (pred seq &key key (start 0) end from-end)
   "Like CL:COUNT-IF, but SEQ may be any iterable (:FROM-END is accepted and has no effect)."
-  (declare (ignore from-end))
+  (declare (ignorable from-end))
   (%count-core (%pred-matcher pred nil) key seq start end))
 
 (declaim (ftype (function (function-designator iterable &key (:key function-designator)
@@ -341,7 +341,7 @@ the start of SEQ, not to :START."
                 count-if-not))
 (defun count-if-not (pred seq &key key (start 0) end from-end)
   "Like CL:COUNT-IF-NOT, but SEQ may be any iterable (:FROM-END is accepted and has no effect)."
-  (declare (ignore from-end))
+  (declare (ignorable from-end))
   (%count-core (%pred-matcher pred t) key seq start end))
 
 ;; Several values: (F) on an empty range may return any number.

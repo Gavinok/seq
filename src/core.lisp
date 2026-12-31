@@ -102,7 +102,7 @@ reach a count beyond MOST-POSITIVE-FIXNUM."
 Each traversal starts from the beginning (see OPEN-NEXT); a single-pass seq
 can be traversed once.  Also a CL sequence.  Use CURSOR to step through one."))
 
-(declaim (ftype (function (&key (:next function) (:fold (or null function))
+(declaim (ftype (function (&key (:next (or null function)) (:fold (or null function))
                            (:size-hint (or null function)) (:single-pass generalized-boolean)
                            (:sources list))
                           (values seq &optional))
