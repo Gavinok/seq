@@ -361,8 +361,7 @@ the range into a vector, which takes O(n) memory."
          (e (%window-end seq s end t))
          (src (seq seq)))
     (declare (function f) (fixnum s e))
-    (when (or (> s 0) (< e most-positive-fixnum))
-      (setq src (take (- e s) (skip s src))))
+    (setq src (window src s (and (< e most-positive-fixnum) e)))
     (if from-end
         (let* ((v (collect-simple-vector src)) (i (1- (length v))) (acc nil))
           (declare (simple-vector v) (fixnum i))

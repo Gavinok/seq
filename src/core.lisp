@@ -63,6 +63,10 @@ CL:POSITION's :START and :END.  Never beyond a fixnum, so counters can be
 fixnums (see %COUNT-ARG)."
   '(mod #.(min array-dimension-limit (1+ most-positive-fixnum))))
 
+(defun %infinite-hint ()
+  "The :SIZE-HINT of an endless source."
+  (values most-positive-fixnum nil))
+
 (declaim (inline %count-arg))
 (declaim (ftype (function (t fixnum t)
                           (values fixnum &optional))
@@ -188,13 +192,39 @@ K on each element in order.  Stop early with a non-local exit from K."
         (funcall (the function of))
         (%fold-from-next (funcall (the function (%open-next it)))))))
 
+(defmacro %with-fold ((x fd) &body body)
+  "Call the fold function FD with a stack-allocated function of X running BODY."
+  (let ((s (gensym "S")))
+    `(flet ((,s (,x) ,@body))
+       (declare (dynamic-extent #',s))
+       (funcall (the function ,fd) #',s))))
+
 (defmacro %do-fold ((var it) &body body)
   "Traverse the SEQ IT through its FOLD path, running BODY for each element.
 Use RETURN-FROM an enclosing block to stop early."
-  (let ((k (gensym "K")))
-    `(flet ((,k (,var) ,@body))
-       (declare (dynamic-extent #',k))
-       (funcall (the function (open-fold ,it)) #',k))))
+  `(%with-fold (,var (open-fold ,it)) ,@body))
+
+;;; Specialising code on the common vector types.
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter *fast-vector-types*
+    '(simple-vector (simple-array character (*)) (simple-array (unsigned-byte 8) (*))
+      simple-base-string)
+    "The vector types that %VECTOR-CASE compiles a specialised copy of its body for."))
+
+(defmacro %vector-case ((var form &key (types '*fast-vector-types*) (otherwise 'vector)) &body body)
+  "Evaluate FORM and run BODY with VAR bound to it and declared of the first of
+TYPES (a list, or the symbol naming one) that it belongs to, else OTHERWISE
+\(compiled generically, see %GENERIC).  VAR is bound afresh in each copy, so closures
+in BODY see the declared type.  Tested with TYPEP in order rather than with
+TYPECASE: where BASE-CHAR is CHARACTER (CCL) a TYPECASE clause for
+SIMPLE-BASE-STRING would be shadowed, which is a compiler warning there."
+  (let ((v (gensym "V"))
+        (types (if (symbolp types) (symbol-value types) types)))
+    (flet ((copy (type) `(let ((,var ,v)) (declare (type ,type ,var)) ,@body)))
+      `(let ((,v ,form))
+         (cond ,@(loop for type in types collect `((typep ,v ',type) ,(copy type)))
+               (t (%generic ,(copy otherwise))))))))
 
 ;;; Helper for sources whose traversal is one step form.
 
@@ -217,6 +247,18 @@ inline.  STEP must keep returning (values nil nil) once exhausted."
                                    (funcall ,k ,x))))))
       :size-hint ,size-hint
       :single-pass ,single-pass)))
+
+(defmacro %latched-stepper ((&rest bindings) step &rest keys)
+  "Like %STEPPER, for a STEP that returns (values x ok) but must not run again
+once OK has been NIL (a thunk or a stream): the end is
+remembered and STEP is not called after it."
+  (let ((done (gensym "DONE")) (x (gensym "X")) (ok (gensym "OK")))
+    `(%stepper (,@bindings (,done nil))
+               (if ,done
+                   (values nil nil)
+                   (multiple-value-bind (,x ,ok) ,step
+                     (if ,ok (values ,x t) (progn (setf ,done t) (values nil nil)))))
+               ,@keys)))
 
 ;;; Cursors
 

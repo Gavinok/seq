@@ -26,13 +26,6 @@
 
 (declaim (optimize (speed 3) (safety 1) (debug 1)))
 
-(defmacro %with-fold ((x fd) &body body)
-  "Call the fold function FD with a stack-allocated function of X running BODY."
-  (let ((s (gensym "S")))
-    `(flet ((,s (,x) ,@body))
-       (declare (dynamic-extent #',s))
-       (funcall (the function ,fd) #',s))))
-
 (defmacro %with-next ((nx src) &body body)
   "Bind NX to (OPEN-NEXT SRC), declared a function."
   `(let ((,nx (open-next ,src)))
@@ -63,6 +56,29 @@
           (setf lo (cl:min lo l))
           (when h (setf hi (if hi (cl:min hi h) h)))))
       (values lo hi))))
+
+(defun sum-hint (srcs)
+  "Hint for adapters that yield all of SRCS in turn: the bounds added up."
+  (%hint
+    (let ((lo 0) (hi 0))
+      (dolist (s srcs)
+        (multiple-value-bind (l h) (size-hint s)
+          (setf lo (cl:min most-positive-fixnum (+ lo l)))
+          (setf hi (and hi h (+ hi h)))))
+      (values lo hi))))
+
+(defun empty-or-unknown-hint (src)
+  "Hint for adapters that are empty when SRC is and otherwise of unknown size."
+  (lambda ()
+    (if (eql (nth-value 1 (size-hint src)) 0) (values 0 0) (values 0 nil))))
+
+(defmacro %bound-hint ((src var) form)
+  "Hint for adapters whose bounds follow from SRC's: FORM, a function of VAR,
+applied to each bound.  An unknown upper bound stays unknown."
+  (let ((f (gensym "F")))
+    `(%hint (multiple-value-bind (lo hi) (size-hint ,src)
+              (flet ((,f (,var) ,form))
+                (values (,f lo) (and hi (,f hi))))))))
 
 (defmacro %adapter ((x src &key state declare while flush (size-hint `(pass-hint ,src)))
                     &body step)
@@ -222,10 +238,20 @@ size hint is exact when that of IT is, or when IT is infinite."
   (%unmuffled
     (let ((src (seq it)) (k (%count-arg n 0 nil)))
       (%adapter (x src :state ((left k)) :declare ((fixnum left))
-                       :size-hint (%hint
-                                    (multiple-value-bind (lo hi) (size-hint src)
-                                      (values (cl:max 0 (- lo n)) (and hi (cl:max 0 (- hi n)))))))
+                       :size-hint (%bound-hint (src r) (cl:max 0 (- r n))))
         (if (> left 0) (decf left) (emit x))))))
+
+(declaim (ftype (function (iterable (or null unsigned-byte) (or null unsigned-byte))
+                          (values iterable &optional))
+                window))
+(defun window (it start end)
+  "IT restricted to the indices [START, END) as a lazy seq (IT itself when unrestricted)."
+  (let ((start (or start 0)) (src it))
+    (when (and end (< end start))
+      (error "Bounding indices ~S and ~S are invalid." start end))
+    (when (plusp start) (setf src (skip start src)))
+    (when end (setf src (take (- end start) src)))
+    src))
 
 (declaim (ftype (function (iterable)
                           (values seq &optional))
@@ -268,10 +294,7 @@ positive integer."
     (let ((src (seq it)) (k (%count-arg n 1 nil)))
       (declare (fixnum k))
       (%adapter (x src :state ((c 0)) :declare ((fixnum c))
-                       :size-hint (%hint
-                                    (flet ((count-hint (r) (if (<= r 0) 0 (ceiling r n))))
-                                      (multiple-value-bind (lo hi) (size-hint src)
-                                        (values (count-hint lo) (and hi (count-hint hi)))))))
+                       :size-hint (%bound-hint (src r) (if (<= r 0) 0 (ceiling r n))))
         (if (zerop c)
             (progn (setf c (1- k)) (emit x))
             (decf c))))))
@@ -299,13 +322,7 @@ reaches it."
                (lambda (k) (declare (function k))
                  (loop while rest
                        do (funcall (the function (open-fold (pop rest))) k)))))
-     :size-hint (%hint
-                  (let ((lo 0) (hi 0))
-                    (dolist (s srcs)
-                      (multiple-value-bind (l h) (size-hint s)
-                        (setf lo (cl:min most-positive-fixnum (+ lo l)))
-                        (setf hi (and hi h (+ hi h)))))
-                    (values lo hi))))))
+     :size-hint (sum-hint srcs))))
 
 (declaim (ftype (function (iterable &rest iterable)
                           (values seq &optional))
@@ -313,18 +330,7 @@ reaches it."
 (defun zip (it &rest its)
   "Lazily yield lists of lock-step elements of IT and ITS, stopping at the
 shortest.  Sources after the first are not pulled once an earlier one ends."
-  (let ((srcs (cons (seq it) (cl:map 'list #'seq its))))
-    (make-seq
-     :sources srcs
-     :next (lambda ()
-             (let ((nxs (cl:map 'list #'open-next srcs)))
-               (lambda ()
-                 (let ((out '()))
-                   (dolist (nx nxs (values (nreverse out) t))
-                     (multiple-value-bind (x ok) (funcall (the function nx))
-                       (unless ok (return (values nil nil)))
-                       (push x out)))))))
-     :size-hint (min-hint srcs))))
+  (apply #'fmap #'list it its))
 
 (declaim (ftype (function (function-designator iterable)
                           (values seq &optional))
@@ -415,10 +421,7 @@ infinite.  To flatten one level of arbitrary iterables, use (FLAT-MAP #'IDENTITY
                                    (setf node (cdr node)))
                           (when node (funcall k node))))
                  (%with-fold (x fd) (walk x))))))
-   :size-hint (lambda ()
-                (multiple-value-bind (lo hi) (size-hint src)
-                  (declare (ignore lo))
-                  (if (eql hi 0) (values 0 0) (values 0 nil))))))
+   :size-hint (empty-or-unknown-hint src)))
 
 (declaim (ftype (function (function-designator iterable)
                           (values seq &optional))
@@ -453,35 +456,11 @@ STATE is a list of LET* bindings made for each traversal, after VEC (IT) and LEN
 pull and returns (values group t) or (values nil nil), advancing STATE itself;
 the :FOLD side is derived from it.  SIZE-HINT is a form returning the two hint
 values, in scope of VEC and LEN (read when the hint is asked for)."
-  (let ((v (gensym "V")) (st (gensym "STEP")) (k (gensym "K"))
-        (g (gensym "G")) (ok (gensym "OK")))
-    (flet ((one (type)
-             `(let ((vec ,v))
-                (declare (type ,type vec))
-                (make-seq
-                 :next (lambda ()
-                         (let* ((len (length vec)) ,@state)
-                           (declare (fixnum len) ,@declare)
-                           (lambda () ,@step)))
-                 :fold (lambda ()
-                         (let* ((len (length vec)) ,@state)
-                           (declare (fixnum len) ,@declare)
-                           (flet ((,st () ,@step))
-                             (declare (inline ,st))
-                             (lambda (,k)
-                               (declare (function ,k))
-                               (loop (multiple-value-bind (,g ,ok) (,st)
-                                       (unless ,ok (return))
-                                       (funcall ,k ,g)))))))
-                 :size-hint (lambda () (%generic (let ((len (length vec))) ,size-hint)))))))
-      `(let ((,v ,it))
-         (typecase ,v
-           (simple-vector ,(one 'simple-vector))
-           ((simple-array character (*)) ,(one '(simple-array character (*))))
-           ((simple-array (unsigned-byte 8) (*)) ,(one '(simple-array (unsigned-byte 8) (*))))
-           (t (if (typep ,v 'simple-base-string)
-                  ,(one 'simple-base-string)
-                  (%generic ,(one 'vector)))))))))
+  `(%vector-case (vec ,it)
+     (%stepper ((len (length vec)) ,@state)
+               (progn ,@step)
+               :declare ((fixnum len) ,@declare)
+               :size-hint (lambda () (%generic (let ((len (length vec))) ,size-hint))))))
 
 (declaim (ftype (function (type-specifier) (values (or null function) &optional))
                 %grouper))
@@ -526,9 +505,7 @@ COLLECT accepts."
           (let ((src (seq it)) (wrap (%grouper (if type-p type 'list))))
             (%adapter (x src :state ((buf '()) (c 0)) :declare ((fixnum c))
                              :flush (when buf (emit (%group wrap (nreverse buf))))
-                             :size-hint (%hint
-                                          (multiple-value-bind (lo hi) (size-hint src)
-                                            (values (ceiling lo n) (and hi (ceiling hi n))))))
+                             :size-hint (%bound-hint (src r) (ceiling r n)))
               (push x buf)
               (when (= (incf c) k)
                 (let ((chunk (nreverse buf)))
@@ -583,10 +560,7 @@ overrides that: SEQ:SEQ or any type COLLECT accepts."
                        (dotimes (j n)
                          (push (svref ring (mod (+ head (- n 1 j)) n)) out))
                        (values (%group wrap out) t)))))))
-     :size-hint (%hint
-                  (multiple-value-bind (lo hi) (size-hint src)
-                    (flet ((f (r) (cl:max 0 (+ (- r n) 1))))
-                      (values (f lo) (and hi (f hi)))))))))
+     :size-hint (%bound-hint (src r) (cl:max 0 (+ (- r n) 1))))))
 
 (defun %split (match it remove-empty type type-p)
   "Groups of the elements of IT between elements satisfying MATCH."
@@ -693,10 +667,7 @@ once, so its first pass is buffered and replayed."
                          (let ((r (coerce (nreverse buf) 'simple-vector)))
                            (declare (simple-vector r))
                            (loop (loop for x across r do (funcall k x))))))))))
-     :size-hint (%hint
-                  (multiple-value-bind (lo hi) (size-hint src)
-                    (declare (ignore lo))
-                    (if (eql hi 0) (values 0 0) (values 0 nil)))))))
+     :size-hint (empty-or-unknown-hint src))))
 
 (declaim (ftype (function (iterable &key (:test function-designator)
                            (:key function-designator))
