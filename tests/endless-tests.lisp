@@ -15,6 +15,9 @@ signalled ENDLESS-SEQ-STYLE-WARNING."
                        (when (search "never ends" (princ-to-string w))
                          (setf warned t))
                        (muffle-warning w))))
+      ;; Expand the consumer here: ABCL's COMPILE handles warnings itself, so
+      ;; they never reach a handler outside it.
+      (funcall (compiler-macro-function (first form)) form nil)
       (values (compile nil `(lambda () ,form)) warned))))
 
 (test endless-marks
