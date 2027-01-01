@@ -325,14 +325,14 @@
     (signals type-error (it:nth bad (it:range 3)))
     (signals type-error (it:collect (it:take 1.5 (it:range 3))))
     (signals type-error (it:collect (it:repeat 1 bad)))
-    (signals type-error (it:sum (it:range 0 "x")))
+    (signals type-error (it:sum (it:range 0 (opaque "x"))))
     (signals error (it:sum (it:range 0 10 0)))
     (signals error (it:sum (it:range 0 10 step)))
     (signals type-error (it:sum '(1 a)))
     (signals type-error (it:sum (it:fmap #'identity '(1 a))))
     (signals type-error (it:collect (it:fmap #'1+ (it:seq 5))))
     (signals type-error (it:sum (it:fmap #'1+ 5)))
-    (signals error (it:fold 3 0 (it:range 3)))))
+    (signals error (it:fold (opaque 3) 0 (it:range 3)))))
 
 (test early-exit-and-shared-state
   ;; a cursor in a variable is left positioned just after the last element used
@@ -702,7 +702,7 @@
   (let ((xs '(1 1 2 2 3)))
     (same (it:collect (it:dedup xs :test #'eql :test #'equal)))
     (is (equal '(1 2 3) (it:collect (it:dedup xs))))
-    (signals error (apply #'it:dedup xs (list :foo 1)))))
+    (signals error (apply #'it:dedup xs (opaque (list :foo 1))))))
 
 (test scan-and-dedup-evaluation-order
   (same-log (it:collect (it:scan (tr :f #'+) (tr :init 0) (tr :src '(1 2 3)))))

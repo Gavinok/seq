@@ -34,7 +34,43 @@ paths), so that the notes left are the ones worth reading."
   "A :SIZE-HINT function whose arithmetic is generic (see %GENERIC)."
   `(lambda () (%generic ,@body)))
 
+(deftype function-designator ()
+  "Anything ENSURE-FN accepts: a function or the name of one."
+  '(or function symbol))
+
+(deftype iterable ()
+  "Anything SEQ accepts: a CL sequence, hash table, SEQ or CURSOR, or an object
+that has a SEQ method (structures and standard objects, e.g. channels)."
+  '(or sequence hash-table seq cursor structure-object standard-object))
+
+(deftype generalized-boolean ()
+  "Any object, read as true unless NIL (a flag argument)."
+  't)
+
+(deftype type-specifier ()
+  "A type specifier naming a class or sequence type, as taken by COLLECT and MAP."
+  '(or symbol cons class))
+
+(deftype optional-count ()
+  "A non-negative integer count, or NIL for no limit.  Counts beyond
+MOST-POSITIVE-FIXNUM are accepted and clamped (see %COUNT-ARG)."
+  '(or null unsigned-byte))
+
+(deftype index ()
+  "A position in a sequence: the same type as SBCL's SB-INT:INDEX, (MOD
+ARRAY-DIMENSION-LIMIT), and so an argument type like those of CL:SUBSEQ's and
+CL:POSITION's :START and :END.  Never beyond a fixnum, so counters can be
+fixnums (see %COUNT-ARG)."
+  '(mod #.(min array-dimension-limit (1+ most-positive-fixnum))))
+
+(defun %infinite-hint ()
+  "The :SIZE-HINT of an endless source."
+  (values most-positive-fixnum nil))
+
 (declaim (inline %count-arg))
+(declaim (ftype (function (t fixnum t)
+                          (values fixnum &optional))
+                %count-arg))
 (defun %count-arg (n lower nil-ok)
   "Check that N is an integer >= LOWER (or NIL when NIL-OK, meaning no limit) and
 clamp it to a fixnum, so that counters can be declared fixnum.  No traversal can
@@ -44,6 +80,17 @@ reach a count beyond MOST-POSITIVE-FIXNUM."
         ((typep n 'fixnum) (if (>= n lower) n (error 'type-error :datum n :expected-type `(integer ,lower))))
         ((typep n 'unsigned-byte) most-positive-fixnum)
         (t (error 'type-error :datum n :expected-type `(integer ,lower)))))
+
+;;; Count arguments (TAKE, SKIP, NTH, REPEAT ...) are typed UNSIGNED-BYTE or
+;;; (INTEGER 1), as CL:NTH and CL:NTHCDR type theirs: any integer is valid and
+;;; huge ones are clamped (see %COUNT-ARG).  Checking a bignum-capable type at a
+;;; function's entry makes SBCL print a "forced to do <-integer-fixnum" note,
+;;; which is the contract and not something to optimise.  So such a defun
+;;; muffles compiler notes at its top (covering only the entry check) and wraps
+;;; its body in %UNMUFFLED, so that notes inside the body still show.
+(defmacro %unmuffled (&body body)
+  "BODY with SBCL's compiler notes shown again (undoes a muffling declaration)."
+  `(locally #+sbcl (declare (sb-ext:unmuffle-conditions sb-ext:compiler-note)) ,@body))
 
 (defclass seq (#+sbcl sequence standard-object)
   ((open-next :initarg :next :type function :reader %open-next)
@@ -65,6 +112,11 @@ can be traversed once.  Also a CL sequence.  Use CURSOR to step through one."))
 (defun %endless (it)
   (logbitp 2 (the fixnum (%flags it))))
 
+(declaim (ftype (function (&key (:next (or null function)) (:fold (or null function))
+                           (:size-hint (or null function)) (:single-pass generalized-boolean)
+                           (:sources list) (:endless generalized-boolean))
+                          (values seq &optional))
+                make-seq))
 (defun make-seq (&key next fold size-hint single-pass sources endless)
   "Make a SEQ from openers.  NEXT (required) is a function of no
 arguments, called once per traversal, that creates the traversal's state and
@@ -75,9 +127,12 @@ returning (values lower upper-or-nil) for a full traversal.  SINGLE-PASS true
 means the seq reads external state and may be opened only once.  SOURCES
 is a list of the seqs an adapter reads; the result is single-pass when any
 of them is."
-  (check-type next function)
-  (check-type fold (or null function))
-  (check-type size-hint (or null function))
+  ;; Redundant with the ftype on SBCL, which then notes the dead error branches;
+  ;; kept for Lisps that do not check declared argument types.
+  (%generic
+    (check-type next function)
+    (check-type fold (or null function))
+    (check-type size-hint (or null function)))
   (make-instance 'seq :next next :fold fold :size-hint size-hint
                            :flags (logior (if endless 4 0)
                                           (if (or single-pass
@@ -85,6 +140,8 @@ of them is."
                                               1 0))))
 
 (declaim (inline seqp))
+(declaim (ftype (function (t) (values boolean &optional))
+                seqp))
 (defun seqp (x)
   "True when X is a SEQ."
   (typep x 'seq))
@@ -98,6 +155,8 @@ of them is."
                      (single-pass-error-seq c))))
   (:documentation "Signalled when a single-pass seq is opened a second time."))
 
+(declaim (ftype (function (seq) (values boolean &optional))
+                single-pass-p))
 (defun single-pass-p (it)
   (not (eq (%pass it) :multi)))
 
@@ -133,6 +192,8 @@ is given a seq that never ends.  The CONTINUE restart traverses it anyway."))
     (%endless-seq-error it operation)))
 
 (declaim (inline %claim))
+(declaim (ftype (function (seq) (values null &optional))
+                %claim))
 (defun %claim (it)
   "Account for opening IT: a single-pass seq becomes spent."
   (case (%pass it)
@@ -141,12 +202,17 @@ is given a seq that never ends.  The CONTINUE restart traverses it anyway."))
     (t (error 'single-pass-error :seq it))))
 
 (declaim (inline open-next))
+(declaim (ftype (function (seq)
+                          (values function &optional))
+                open-next))
 (defun open-next (it)
   "Start a traversal of the SEQ IT and return its NEXT thunk:
 () -> (values element t), or (values nil nil) once exhausted."
   (%claim it)
   (funcall (the function (%open-next it))))
 
+(declaim (ftype (function (function) (values function &optional))
+                %fold-from-next))
 (defun %fold-from-next (nx)
   (declare (function nx))
   (lambda (k)
@@ -156,6 +222,9 @@ is given a seq that never ends.  The CONTINUE restart traverses it anyway."))
             (funcall k x)))))
 
 (declaim (inline open-fold))
+(declaim (ftype (function (seq)
+                          (values function &optional))
+                open-fold))
 (defun open-fold (it)
   "Start a traversal of the SEQ IT and return its FOLD function: (k) calls
 K on each element in order.  Stop early with a non-local exit from K."
@@ -165,13 +234,39 @@ K on each element in order.  Stop early with a non-local exit from K."
         (funcall (the function of))
         (%fold-from-next (funcall (the function (%open-next it)))))))
 
+(defmacro %with-fold ((x fd) &body body)
+  "Call the fold function FD with a stack-allocated function of X running BODY."
+  (let ((s (gensym "S")))
+    `(flet ((,s (,x) ,@body))
+       (declare (dynamic-extent #',s))
+       (funcall (the function ,fd) #',s))))
+
 (defmacro %do-fold ((var it) &body body)
   "Traverse the SEQ IT through its FOLD path, running BODY for each element.
 Use RETURN-FROM an enclosing block to stop early."
-  (let ((k (gensym "K")))
-    `(flet ((,k (,var) ,@body))
-       (declare (dynamic-extent #',k))
-       (funcall (the function (open-fold ,it)) #',k))))
+  `(%with-fold (,var (open-fold ,it)) ,@body))
+
+;;; Specialising code on the common vector types.
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter *fast-vector-types*
+    '(simple-vector (simple-array character (*)) (simple-array (unsigned-byte 8) (*))
+      simple-base-string)
+    "The vector types that %VECTOR-CASE compiles a specialised copy of its body for."))
+
+(defmacro %vector-case ((var form &key (types '*fast-vector-types*) (otherwise 'vector)) &body body)
+  "Evaluate FORM and run BODY with VAR bound to it and declared of the first of
+TYPES (a list, or the symbol naming one) that it belongs to, else OTHERWISE
+\(compiled generically, see %GENERIC).  VAR is bound afresh in each copy, so closures
+in BODY see the declared type.  Tested with TYPEP in order rather than with
+TYPECASE: where BASE-CHAR is CHARACTER (CCL) a TYPECASE clause for
+SIMPLE-BASE-STRING would be shadowed, which is a compiler warning there."
+  (let ((v (gensym "V"))
+        (types (if (symbolp types) (symbol-value types) types)))
+    (flet ((copy (type) `(let ((,var ,v)) (declare (type ,type ,var)) ,@body)))
+      `(let ((,v ,form))
+         (cond ,@(loop for type in types collect `((typep ,v ',type) ,(copy type)))
+               (t (%generic ,(copy otherwise))))))))
 
 ;;; Helper for sources whose traversal is one step form.
 
@@ -195,6 +290,18 @@ inline.  STEP must keep returning (values nil nil) once exhausted."
       :size-hint ,size-hint
       :single-pass ,single-pass
       :endless ,endless)))
+
+(defmacro %latched-stepper ((&rest bindings) step &rest keys)
+  "Like %STEPPER, for a STEP that returns (values x ok) but must not run again
+once OK has been NIL (a thunk or a stream): the end is
+remembered and STEP is not called after it."
+  (let ((done (gensym "DONE")) (x (gensym "X")) (ok (gensym "OK")))
+    `(%stepper (,@bindings (,done nil))
+               (if ,done
+                   (values nil nil)
+                   (multiple-value-bind (,x ,ok) ,step
+                     (if ,ok (values ,x t) (progn (setf ,done t) (values nil nil)))))
+               ,@keys)))
 
 ;;; Cursors
 
@@ -273,6 +380,9 @@ any other extensible sequence.  Wrap a NEXT thunk with FROM-FN.  Libraries add m
 
 (defmethod seq ((it seq)) it)
 
+(declaim (ftype (function (iterable)
+                          (values cursor &optional))
+                cursor))
 (defun cursor (iterable)
   "A CURSOR over ITERABLE: a single traversal you step through with NEXT and
 PEEK, or hand to any adapter or consumer to continue from where it is.  A cursor
@@ -294,6 +404,8 @@ given a cursor returns it unchanged."
      (if (cursorp ,c) (progn ,@body) (%not-a-cursor ,c ',operation))))
 
 (declaim (inline %cursor-next))
+(declaim (ftype (function (cursor) (values t boolean &optional))
+                %cursor-next))
 (defun %cursor-next (c)
   (declare (cursor c))
   (cond ((cursor-buffered c)
@@ -307,11 +419,19 @@ given a cursor returns it unchanged."
                  (progn (setf (cursor-done c) t) (values nil nil)))))))
 
 (declaim (inline next))
+;; NEXT and PEEK take T on purpose: they signal a friendlier error themselves
+;; (%NOT-A-CURSOR).
+(declaim (ftype (function (t)
+                          (values t boolean &optional))
+                next))
 (defun next (cursor)
   "Take the next element of CURSOR: (values element t), or (values nil nil) when
 exhausted (and from then on)."
   (%with-cursor (c cursor next) (%cursor-next c)))
 
+(declaim (ftype (function (t)
+                          (values t boolean &optional))
+                peek))
 (defun peek (cursor)
   "The element NEXT would return, without taking it: (values element t), or
 (values nil nil) when CURSOR is exhausted."
@@ -323,6 +443,9 @@ exhausted (and from then on)."
                    (progn (setf (cursor-buf c) x (cursor-buffered c) t) (values x t))
                    (progn (setf (cursor-done c) t) (values nil nil))))))))
 
+(declaim (ftype (function (cursor)
+                          (values unsigned-byte (or null unsigned-byte) &optional))
+                %cursor-size-hint))
 (defun %cursor-size-hint (c)
   (declare (cursor c))
   (cond ((cursor-done c) (values 0 0))
@@ -333,6 +456,9 @@ exhausted (and from then on)."
         ((cursor-buffered c) (values 1 nil))
         (t (values 0 nil))))
 
+(declaim (ftype (function ((or seq cursor))
+                          (values unsigned-byte (or null unsigned-byte) &optional))
+                size-hint))
 (defun size-hint (x)
   "(values lower upper-or-nil) bounds on the number of elements: for an
 SEQ, those of a full traversal; for a CURSOR, those remaining."
@@ -351,11 +477,17 @@ one, so (SUM C) after (NEXT C) sums the rest."
                  :endless (cursor-endless c)))
 
 (declaim (inline ensure-fn))
+(declaim (ftype (function (function-designator)
+                          (values function &optional))
+                ensure-fn))
 (defun ensure-fn (f)
   "Coerce a function designator F to a FUNCTION."
   (if (functionp f) f (coerce f 'function)))
 
 (declaim (inline %fn-or-nil))
+(declaim (ftype (function (function-designator)
+                          (values (or null function) &optional))
+                %fn-or-nil))
 (defun %fn-or-nil (f)
   (and f (ensure-fn f)))
 

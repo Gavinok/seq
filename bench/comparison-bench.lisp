@@ -25,6 +25,10 @@
 
 ;;; ---- Part 1: SERIES versions of W1-W5 ---------------------------------------------------
 
+(defvar *extra-rows* '()
+  "Part 1 rows added by optional benchmark files (clj-coll-bench.lisp): lists of
+(NAME W1 W2 W3 W4 W5), each W a function of N (W2 of the vector).")
+
 (defmacro fn1 (x &body body) `(lambda (,x) (declare (fixnum ,x)) ,@body))
 (defmacro fn2 (a b &body body) `(lambda (,a ,b) (declare (fixnum ,a ,b)) ,@body))
 
@@ -180,7 +184,15 @@
       (row "seq fused" l::fused-w1 l::fused-w2 l::fused-w3 l::fused-w4 l::fused-w5)
       (row "seq dynamic" l::dyn-w1 l::dyn-w2 l::dyn-w3 l::dyn-w4 l::dyn-w5)
       (row "cl: on seqs" l::cl-w1 l::cl-w2 l::cl-w3 l::cl-w4 l::cl-w5)
-      (row "series" s-w1 s-w2 s-w3 s-w4 s-w5))
+      (row "series" s-w1 s-w2 s-w3 s-w4 s-w5)
+      (loop for (name f1 f2 f3 f4 f5) in (reverse *extra-rows*)
+            do (let ((f1 f1) (f2 f2) (f3 f3) (f4 f4) (f5 f5))
+                 (declare (function f1 f2 f3 f4 f5))
+                 (h::run-bench "W1 pipeline" name (lambda () (funcall f1 n)) e1)
+                 (h::run-bench "W2 vector" name (lambda () (funcall f2 v)) e2)
+                 (h::run-bench "W3 find inf" name (lambda () (funcall f3 n)) e3)
+                 (h::run-bench "W4 zip inf" name (lambda () (funcall f4 n)) e4)
+                 (h::run-bench "W5 take inf" name (lambda () (funcall f5 n)) e5))))
     (format t "~&~%Part 1 summary (baseline: hand loop)~%")
     (h::print-matrix)
     (when (member 2 parts)
@@ -277,16 +289,24 @@
     (run-arrays :n 1000)
     (reverse h::*cells*)))
 
+(defun loaded-system-directories ()
+  (remove-duplicates
+   (loop for name in (asdf:already-loaded-systems)
+         for dir = (ignore-errors (asdf:system-source-directory name))
+         when dir collect (namestring dir))
+   :test #'string=))
+
 (defun build-core (here core)
   (let ((script (merge-pathnames "make-core.lisp" core)))
     (with-open-file (s script :direction :output :if-exists :supersede)
-      ;; No Quicklisp in the child: it finds SERIES through the source registry.
+      ;; No Quicklisp in the child: it finds SERIES (and clj-coll with its dependencies, when
+      ;; loaded) through the directories of every system loaded here.
       (format s "(require :asdf)~%~
-                 (asdf:initialize-source-registry '(:source-registry (:directory ~s) (:tree ~s) :inherit-configuration))~%~
+                 (asdf:initialize-source-registry '(:source-registry (:directory ~s) ~{(:directory ~s) ~}:inherit-configuration))~%~
                  (asdf:load-asd ~s)~%~
                  (load ~s)~%~
                  (sb-ext:save-lisp-and-die ~s)~%"
-              (namestring here) (namestring (asdf:system-source-directory "series"))
+              (namestring here) (loaded-system-directories)
               (namestring (merge-pathnames "seq.asd" here))
               (namestring (merge-pathnames "bench/load-compare.lisp" here)) (namestring core)))
     (multiple-value-bind (out err code)

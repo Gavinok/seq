@@ -243,7 +243,7 @@ a list of (keyword value...) where :absent leaves the keyword out."
                             (make-sample kind '(#\a)))))
     (is (eq :error (outcome (lambda (xs) (apply #'it:position #\a xs (opaque (list :test #'char= :test-not #'char=))))
                             (make-sample kind '(#\a)))))
-    (is (eq :error (outcome (lambda (xs) (it:count #\a xs :foo 1)) (make-sample kind '(#\a)))))
+    (is (eq :error (outcome (lambda (xs) (apply #'it:count #\a xs (opaque (list :foo 1)))) (make-sample kind '(#\a)))))
     (is (equal '(:ok #\a) (outcome (lambda (xs) (it:find #\a xs :allow-other-keys t :foo 1))
                                    (make-sample kind '(#\a)))))
     (is (equal '(:ok #\a) (outcome (lambda (xs) (apply #'it:find #\a xs '(:start 0 :start 9)))

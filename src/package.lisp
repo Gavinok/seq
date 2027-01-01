@@ -9,7 +9,7 @@
            #:some #:every #:notany #:notevery)
   (:export
    ;; core protocol
-   #:seq #:seqp #:make-seq #:size-hint
+   #:seq #:seqp #:iterable #:make-seq #:size-hint
    #:open-next #:open-fold
    #:cursor #:cursorp #:next #:peek
    #:single-pass-error #:single-pass-error-seq

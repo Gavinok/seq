@@ -8,6 +8,9 @@
 (in-package #:seq)
 (declaim (optimize (speed 3) (safety 1) (debug 1)))
 
+(declaim (ftype (function (&optional (or real null) (or real null) real)
+                          (values seq &optional))
+                range))
 (defun range (&optional (start nil start-p) (end nil end-p) (step 1))
   "Arithmetic progression.  (range) counts 0, 1, 2, ... forever; (range END)
 yields 0 .. END-1; (range START END &optional STEP) yields START, START+STEP, ...
@@ -29,7 +32,7 @@ is exact for finite rational ranges."
          (%generic
            (%stepper ((cur a)) (values (prog1 cur (incf cur step)) t)
                      :declare ((integer cur))
-                     :size-hint (lambda () (values most-positive-fixnum nil))
+                     :size-hint #'%infinite-hint
                      :endless t))))
       ;; finite fixnum progression; END+STEP fitting in a fixnum rules out overflow
       ((and (typep a 'fixnum) (typep b 'fixnum) (typep step 'fixnum)
@@ -67,18 +70,26 @@ is exact for finite rational ranges."
                                       (t (values 0 nil))))
                    :endless (null end))))))))
 
+(declaim (ftype (function (t &optional (or null unsigned-byte))
+                          (values seq &optional))
+                repeat))
 (defun repeat (x &optional n)
   "X forever, or N times when N is given.  Exact size hint when N is given."
-  (if n
-      (let ((k (%count-arg n 0 nil)))
-        (%stepper ((left k))
-                  (if (> left 0) (progn (decf left) (values x t)) (values nil nil))
-                  :declare ((fixnum left))
-                  :size-hint (lambda () (values n n))))
-      (%stepper () (values x t)
-                :size-hint (lambda () (values most-positive-fixnum nil))
-                :endless t)))
+  (declare #+sbcl (sb-ext:muffle-conditions sb-ext:compiler-note))  ; entry check: see %UNMUFFLED
+  (%unmuffled
+    (if n
+        (let ((k (%count-arg n 0 nil)))
+          (%stepper ((left k))
+                    (if (> left 0) (progn (decf left) (values x t)) (values nil nil))
+                    :declare ((fixnum left))
+                    :size-hint (lambda () (values n n))))
+        (%stepper () (values x t)
+                  :size-hint #'%infinite-hint
+                  :endless t))))
 
+(declaim (ftype (function (function-designator t)
+                          (values seq &optional))
+                iterate))
 (defun iterate (f seed)
   "SEED, (F SEED), (F (F SEED)), ... forever.  F is called only when the next
 element is requested."
@@ -87,9 +98,12 @@ element is requested."
     (%stepper ((cur seed) (first t))
               (progn (if first (setf first nil) (setf cur (funcall f cur)))
                      (values cur t))
-              :size-hint (lambda () (values most-positive-fixnum nil))
+              :size-hint #'%infinite-hint
               :endless t)))
 
+(declaim (ftype (function (function-designator t)
+                          (values seq &optional))
+                unfold))
 (defun unfold (f seed)
   "F is called with the current seed and returns (values element next-seed ok).
 Iteration stops, for good, the first time OK is nil."
@@ -103,6 +117,9 @@ Iteration stops, for good, the first time OK is nil."
                         (progn (setf s ns) (values el t))
                         (progn (setf done t) (values nil nil))))))))
 
+(declaim (ftype (function (function-designator)
+                          (values seq &optional))
+                from-fn))
 (defun from-fn (thunk)
   "Single-pass seq whose NEXT is THUNK: a function of no arguments
 returning (values x t), or (values nil nil) at the end.  Note that a thunk
@@ -111,34 +128,29 @@ the end it is not called again.  For a re-iterable generator use ITERATE,
 UNFOLD, or make-seq with a :next opener."
   (let ((thunk (ensure-fn thunk)))
     (declare (function thunk))
-    (%stepper ((done nil))
-              (if done
-                  (values nil nil)
-                  (multiple-value-bind (x ok) (funcall thunk)
-                    (if ok (values x t) (progn (setf done t) (values nil nil)))))
-              :single-pass t)))
+    (%latched-stepper () (funcall thunk) :single-pass t)))
 
+(declaim (ftype (function (t)
+                          (values seq &optional))
+                once))
 (defun once (x)
   "A seq yielding X exactly once."
   (%stepper ((done nil))
             (if done (values nil nil) (progn (setf done t) (values x t)))
             :size-hint (lambda () (values 1 1))))
 
+(declaim (ftype (function ()
+                          (values seq &optional))
+                empty))
 (defun empty ()
   "A seq yielding nothing."
   (make-seq :next (lambda () (lambda () (values nil nil)))
                  :fold (lambda () (lambda (k) (declare (ignore k)) nil))
                  :size-hint (lambda () (values 0 0))))
 
-(defmacro %string-case ((var string) &body body)
-  "BODY with VAR bound to STRING, specialised for the common simple string types."
-  `(let ((,var ,string))
-     (typecase ,var
-       ((simple-array character (*)) ,@body)
-       (t (if (typep ,var 'simple-base-string)
-              (locally (declare (type simple-base-string ,var)) ,@body)
-              (%generic (locally (declare (string ,var)) ,@body)))))))
-
+(declaim (ftype (function ((or string stream))
+                          (values seq &optional))
+                lines))
 (defun lines (source)
   "Lines of SOURCE, without their newlines.  A string gives a re-iterable seq
 of fresh strings, split at #\\Newline.  As with READ-LINE, a final newline ends
@@ -147,7 +159,8 @@ trailing newline gives the same lines, and the empty string gives none.  A
 character input stream is read lazily with READ-LINE (single-pass)."
   (etypecase source
     (string
-     (%string-case (s source)
+     (%vector-case (s source :types ((simple-array character (*)) simple-base-string)
+                          :otherwise string)
        (%stepper ((i 0) (n (length s)))
                  (if (< i n)
                      (let ((e (or (cl:position #\Newline s :start i) n)))
@@ -157,12 +170,8 @@ character input stream is read lazily with READ-LINE (single-pass)."
                  :declare ((fixnum i n))
                  :size-hint (lambda () (let ((n (length s))) (values (min n 1) n))))))
     (stream
-     (%stepper ((done nil))
-               (if done
-                   (values nil nil)
-                   (let ((line (read-line source nil nil)))
-                     (if line (values line t) (progn (setf done t) (values nil nil)))))
-               :single-pass t))))
+     (%latched-stepper () (let ((line (read-line source nil nil))) (values line line))
+                       :single-pass t))))
 
 (declaim (inline %space-char-p))
 (defun %space-char-p (c)
@@ -170,6 +179,9 @@ character input stream is read lazily with READ-LINE (single-pass)."
 page (form feed) and return."
   (case (char-code c) ((9 10 11 12 13 32) t)))
 
+(declaim (ftype (function ((or string stream))
+                          (values seq &optional))
+                words))
 (defun words (source)
   "The words of SOURCE: its maximal runs of characters other than ASCII
 whitespace (space, tab, newline, vertical tab, page, return), as fresh strings.
@@ -178,7 +190,8 @@ words.  A string gives a re-iterable seq; a character input stream is read
 lazily with READ-CHAR (single-pass)."
   (etypecase source
     (string
-     (%string-case (s source)
+     (%vector-case (s source :types ((simple-array character (*)) simple-base-string)
+                          :otherwise string)
        (%stepper ((i 0) (n (length s)))
                  (let ((b (cl:position-if-not #'%space-char-p s :start (cl:min i n))))
                    (if b
@@ -205,14 +218,13 @@ lazily with READ-CHAR (single-pass)."
                          (values nil nil))))
                :single-pass t))))
 
+(declaim (ftype (function (stream)
+                          (values seq &optional))
+                chars))
 (defun chars (stream)
   "Characters of the input STREAM, read lazily with READ-CHAR.  Single-pass."
-  (%stepper ((done nil))
-            (if done
-                (values nil nil)
-                (let ((c (read-char stream nil nil)))
-                  (if c (values c t) (progn (setf done t) (values nil nil)))))
-            :single-pass t))
+  (%latched-stepper () (let ((c (read-char stream nil nil))) (values c c))
+                    :single-pass t))
 
 ;;; SEQ methods
 
@@ -225,28 +237,16 @@ lazily with READ-CHAR (single-pass)."
                          (let ((n (ignore-errors (list-length l))))
                            (if n (values n n) (values 0 nil))))))
 
-(defmacro %vector-seq (v type)
-  `(let ((vec ,v))
-     (declare (type ,type vec))
-     (%stepper ((i 0) (n (length vec)))
-               (if (< i n)
-                   (values (prog1 (aref vec i) (incf i)) t)
-                   (values nil nil))
-               :declare ((fixnum i n))
-               :size-hint (lambda () (let ((n (length vec))) (values n n))))))
-
 (defmethod seq ((v vector))
   "Iterate a vector (its length is read when each traversal starts); simple
 vectors and strings have specialised fast paths.  Exact size hint."
-  (typecase v
-    (simple-vector (%vector-seq v simple-vector))
-    ((simple-array character (*)) (%vector-seq v (simple-array character (*))))
-    ((simple-array (unsigned-byte 8) (*)) (%vector-seq v (simple-array (unsigned-byte 8) (*))))
-    ;; Not a TYPECASE clause: where BASE-CHAR is CHARACTER (CCL) it would be
-    ;; shadowed by the clause above, which is a compiler warning there.
-    (t (if (typep v 'simple-base-string)
-           (%vector-seq v simple-base-string)
-           (%generic (%vector-seq v vector))))))
+  (%vector-case (vec v)
+    (%stepper ((i 0) (n (length vec)))
+              (if (< i n)
+                  (values (prog1 (aref vec i) (incf i)) t)
+                  (values nil nil))
+              :declare ((fixnum i n))
+              :size-hint (lambda () (let ((n (length vec))) (values n n))))))
 
 (defmethod seq ((h hash-table))
   "Iterate a hash table as (key . value) conses.  Each traversal snapshots the
