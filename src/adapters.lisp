@@ -80,7 +80,8 @@ applied to each bound.  An unknown upper bound stays unknown."
               (flet ((,f (,var) ,form))
                 (values (,f lo) (and hi (,f hi))))))))
 
-(defmacro %adapter ((x src &key state declare while flush (size-hint `(pass-hint ,src)))
+(defmacro %adapter ((x src &key state declare while flush (size-hint `(pass-hint ,src))
+                          (endless nil endless-p))
                     &body step)
   "Build a one-source adapter over the seq SRC from a per-element STEP.
 Both the :NEXT (pull) and :FOLD (push) sides are generated from it.
@@ -93,7 +94,9 @@ DECLARE declarations for them.
 WHILE   a form checked before pulling each element (and after each step on the
         push side); once false the iteration ends.  It must not touch SRC.
 FLUSH   a form run once after SRC is exhausted, which may EMIT once.
-SIZE-HINT  the :SIZE-HINT function (default: SRC's own)."
+SIZE-HINT  the :SIZE-HINT function (default: SRC's own).
+ENDLESS    whether the result never ends (default: SRC's mark, unless STEP can
+        STOP or WHILE is given, since either can end the traversal)."
   (let* ((stops (labels ((walk (f) (or (eq f 'stop)
                                        (and (consp f) (or (walk (car f)) (walk (cdr f)))))))
                   (walk step)))
@@ -134,7 +137,10 @@ SIZE-HINT  the :SIZE-HINT function (default: SRC's own)."
                           ,@step)
                         ,@(and while `((unless ,while (return-from fold)))))
                       ,flush)))))
-      :size-hint ,size-hint)))
+      :size-hint ,size-hint
+      :endless ,(cond (endless-p endless)
+                      ((or stops while) nil)
+                      (t `(%endless ,src))))))
 
 (declaim (ftype (function (function-designator iterable &rest iterable)
                           (values seq &optional))
@@ -180,7 +186,8 @@ seq; (MAP 'SEQ:SEQ F IT ...) is the same thing."
                                 (multiple-value-bind (x ok) (funcall (the function nx))
                                   (unless ok (return (values nil nil)))
                                   (push x args)))))))))
-           :size-hint (min-hint srcs))))))
+           :size-hint (min-hint srcs)
+           :endless (cl:every #'%endless srcs))))))
 
 (declaim (ftype (function (function-designator iterable)
                           (values seq &optional))
@@ -322,7 +329,8 @@ reaches it."
                (lambda (k) (declare (function k))
                  (loop while rest
                        do (funcall (the function (open-fold (pop rest))) k)))))
-     :size-hint (sum-hint srcs))))
+     :size-hint (sum-hint srcs)
+     :endless (cl:some #'%endless srcs))))
 
 (declaim (ftype (function (iterable &rest iterable)
                           (values seq &optional))
@@ -374,7 +382,8 @@ place, without making a seq for each."
                      (typecase r
                        (list (loop for y in r do (funcall k y)))
                        (simple-vector (loop for y across r do (funcall k y)))
-                       (t (%do-fold (y (seq r)) (funcall k y))))))))))))
+                       (t (%do-fold (y (seq r)) (funcall k y)))))))))
+     :endless (%endless src))))
 
 (declaim (ftype (function (iterable)
                           (values seq &optional))
@@ -421,7 +430,8 @@ infinite.  To flatten one level of arbitrary iterables, use (FLAT-MAP #'IDENTITY
                                    (setf node (cdr node)))
                           (when node (funcall k node))))
                  (%with-fold (x fd) (walk x))))))
-   :size-hint (empty-or-unknown-hint src)))
+   :size-hint (empty-or-unknown-hint src)
+   :endless (%endless src)))
 
 (declaim (ftype (function (function-designator iterable)
                           (values seq &optional))
@@ -560,7 +570,8 @@ overrides that: SEQ:SEQ or any type COLLECT accepts."
                        (dotimes (j n)
                          (push (svref ring (mod (+ head (- n 1 j)) n)) out))
                        (values (%group wrap out) t)))))))
-     :size-hint (%bound-hint (src r) (cl:max 0 (+ (- r n) 1))))))
+     :size-hint (%bound-hint (src r) (cl:max 0 (+ (- r n) 1)))
+     :endless (%endless src))))
 
 (defun %split (match it remove-empty type type-p)
   "Groups of the elements of IT between elements satisfying MATCH."
@@ -667,7 +678,9 @@ once, so its first pass is buffered and replayed."
                          (let ((r (coerce (nreverse buf) 'simple-vector)))
                            (declare (simple-vector r))
                            (loop (loop for x across r do (funcall k x))))))))))
-     :size-hint (empty-or-unknown-hint src))))
+     :size-hint (empty-or-unknown-hint src)
+     ;; Endless when SRC is, or when it is known to yield at least one element.
+     :endless (or (%endless src) (plusp (values (size-hint src)))))))
 
 (declaim (ftype (function (iterable &key (:test function-designator)
                            (:key function-designator))

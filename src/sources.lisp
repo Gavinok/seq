@@ -32,7 +32,8 @@ is exact for finite rational ranges."
          (%generic
            (%stepper ((cur a)) (values (prog1 cur (incf cur step)) t)
                      :declare ((integer cur))
-                     :size-hint #'%infinite-hint))))
+                     :size-hint #'%infinite-hint
+                     :endless t))))
       ;; finite fixnum progression; END+STEP fitting in a fixnum rules out overflow
       ((and (typep a 'fixnum) (typep b 'fixnum) (typep step 'fixnum)
             (typep (+ (the fixnum b) step) 'fixnum))
@@ -66,7 +67,8 @@ is exact for finite rational ranges."
                    :size-hint (lambda ()
                                 (cond ((null end) (values most-positive-fixnum nil))
                                       (n (values n n))
-                                      (t (values 0 nil)))))))))))
+                                      (t (values 0 nil))))
+                   :endless (null end))))))))
 
 (declaim (ftype (function (t &optional (or null unsigned-byte))
                           (values seq &optional))
@@ -82,7 +84,8 @@ is exact for finite rational ranges."
                     :declare ((fixnum left))
                     :size-hint (lambda () (values n n))))
         (%stepper () (values x t)
-                  :size-hint #'%infinite-hint))))
+                  :size-hint #'%infinite-hint
+                  :endless t))))
 
 (declaim (ftype (function (function-designator t)
                           (values seq &optional))
@@ -95,7 +98,8 @@ element is requested."
     (%stepper ((cur seed) (first t))
               (progn (if first (setf first nil) (setf cur (funcall f cur)))
                      (values cur t))
-              :size-hint #'%infinite-hint)))
+              :size-hint #'%infinite-hint
+              :endless t)))
 
 (declaim (ftype (function (function-designator t)
                           (values seq &optional))

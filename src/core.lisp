@@ -96,18 +96,28 @@ reach a count beyond MOST-POSITIVE-FIXNUM."
   ((open-next :initarg :next :type function :reader %open-next)
    (open-fold :initarg :fold :initform nil :type (or null function) :reader %open-fold)
    (size-hint :initarg :size-hint :initform nil :type (or null function) :reader %size-hint)
-   (pass :initarg :pass :initform :multi :type (member :multi :single :spent)
-         :accessor %pass))
+   ;; bits 0-1: 0 multi-pass, 1 single-pass, 2 spent; bit 2: endless
+   (flags :initarg :flags :initform 0 :type fixnum :accessor %flags))
   (:documentation "A lazy, re-iterable sequence of elements, computed on demand.
 Each traversal starts from the beginning (see OPEN-NEXT); a single-pass seq
 can be traversed once.  Also a CL sequence.  Use CURSOR to step through one."))
 
+(declaim (inline %pass (setf %pass) %endless))
+(defun %pass (it)
+  (case (logand (the fixnum (%flags it)) 3) (0 :multi) (1 :single) (t :spent)))
+(defun (setf %pass) (v it)
+  (setf (%flags it) (logior (logandc2 (the fixnum (%flags it)) 3)
+                            (ecase v (:multi 0) (:single 1) (:spent 2))))
+  v)
+(defun %endless (it)
+  (logbitp 2 (the fixnum (%flags it))))
+
 (declaim (ftype (function (&key (:next (or null function)) (:fold (or null function))
                            (:size-hint (or null function)) (:single-pass generalized-boolean)
-                           (:sources list))
+                           (:sources list) (:endless generalized-boolean))
                           (values seq &optional))
                 make-seq))
-(defun make-seq (&key next fold size-hint single-pass sources)
+(defun make-seq (&key next fold size-hint single-pass sources endless)
   "Make a SEQ from openers.  NEXT (required) is a function of no
 arguments, called once per traversal, that creates the traversal's state and
 returns its NEXT thunk: () -> (values element t), or (values nil nil) at the end.
@@ -124,9 +134,10 @@ of them is."
     (check-type fold (or null function))
     (check-type size-hint (or null function)))
   (make-instance 'seq :next next :fold fold :size-hint size-hint
-                           :pass (if (or single-pass
-                                           (cl:some (lambda (s) (not (eq (%pass s) :multi))) sources))
-                                       :single :multi)))
+                           :flags (logior (if endless 4 0)
+                                          (if (or single-pass
+                                                  (cl:some (lambda (s) (not (eq (%pass s) :multi))) sources))
+                                              1 0))))
 
 (declaim (inline seqp))
 (declaim (ftype (function (t) (values boolean &optional))
@@ -148,6 +159,37 @@ of them is."
                 single-pass-p))
 (defun single-pass-p (it)
   (not (eq (%pass it) :multi)))
+
+;;; Endless seqs: a full traversal is known never to reach its end (see
+;;; docs/endless.md).  The mark is set by infinite sources and propagated by
+;;; adapters at construction; it is conservative: unmarked does not mean finite.
+
+(defvar *check-endless* t
+  "When true, consumers that must reach the end of their input (SUM, SIZE,
+COLLECT, FOLD, ...) signal ENDLESS-SEQ-ERROR on a seq known to be endless
+instead of looping forever.  FOR-EACH and DO-SEQ are never checked.")
+
+(define-condition endless-seq-error (error)
+  ((seq :initarg :seq :initform nil :reader endless-seq-error-seq)
+   (operation :initarg :operation :reader endless-seq-error-operation))
+  (:report (lambda (c s)
+             (format s "~S needs the whole of its input, which never ends~@[: ~S~].  ~
+                        Bound it first, e.g. with TAKE or TAKE-WHILE, or use a ~
+                        consumer that can stop early (FIND-IF, SOME, NTH, DO-SEQ)."
+                     (endless-seq-error-operation c)
+                     (endless-seq-error-seq c))))
+  (:documentation "Signalled when a consumer that must reach the end of its input
+is given a seq that never ends.  The CONTINUE restart traverses it anyway."))
+
+(defun %endless-seq-error (it operation)
+  (restart-case (error 'endless-seq-error :seq it :operation operation)
+    (continue () :report "Traverse it anyway (the consumer may never return)." nil)))
+
+(declaim (inline %check-ends))
+(defun %check-ends (it operation)
+  "Signal ENDLESS-SEQ-ERROR when the seq IT is known never to end."
+  (when (and (%endless it) *check-endless*)
+    (%endless-seq-error it operation)))
 
 (declaim (inline %claim))
 (declaim (ftype (function (seq) (values null &optional))
@@ -228,7 +270,7 @@ SIMPLE-BASE-STRING would be shadowed, which is a compiler warning there."
 
 ;;; Helper for sources whose traversal is one step form.
 
-(defmacro %stepper ((&rest bindings) step &key declare size-hint single-pass)
+(defmacro %stepper ((&rest bindings) step &key declare size-hint single-pass endless)
   "A SEQ whose traversal state is BINDINGS (a LET* list, evaluated afresh
 at every open, with DECLARE a list of declaration specifiers for them) and whose
 NEXT is the form STEP, returning (values x ok).  The FOLD path loops over STEP
@@ -246,7 +288,8 @@ inline.  STEP must keep returning (values nil nil) once exhausted."
                                    (unless ,ok (return))
                                    (funcall ,k ,x))))))
       :size-hint ,size-hint
-      :single-pass ,single-pass)))
+      :single-pass ,single-pass
+      :endless ,endless)))
 
 (defmacro %latched-stepper ((&rest bindings) step &rest keys)
   "Like %STEPPER, for a STEP that returns (values x ok) but must not run again
@@ -262,7 +305,7 @@ remembered and STEP is not called after it."
 
 ;;; Cursors
 
-(defstruct (cursor (:constructor %make-cursor (nx hint))
+(defstruct (cursor (:constructor %make-cursor (nx hint &optional endless))
                    (:predicate cursorp)
                    (:copier nil))
   "One traversal of a seq: NEXT and PEEK step through it.  Used as an
@@ -272,7 +315,20 @@ iterable, it continues from its current position."
   (taken 0 :type fixnum)
   (buffered nil :type boolean)
   (buf nil)
-  (done nil :type boolean))
+  (done nil :type boolean)
+  (endless nil :type boolean :read-only t))
+
+(declaim (inline %leaf-endless-p))
+(defun %leaf-endless-p (x)
+  "ENDLESS-P for the runtime values of fused loops (inlined there)."
+  (typecase x
+    (seq (%endless x))
+    (cursor (cursor-endless x))))
+
+(defun endless-p (x)
+  "True when X is a seq (or cursor) whose traversal is known never to end.  NIL
+means only that it is not known to be endless."
+  (%leaf-endless-p x))
 
 (defmethod print-object ((c cursor) stream)
   (print-unreadable-object (c stream :type t :identity t)
@@ -334,7 +390,7 @@ given a cursor returns it unchanged."
   (if (cursorp iterable)
       iterable
       (let ((it (seq iterable)))
-        (%make-cursor (open-next it) (%size-hint it)))))
+        (%make-cursor (open-next it) (%size-hint it) (%endless it)))))
 
 (defun %not-a-cursor (x operation)
   (error 'simple-type-error
@@ -417,7 +473,8 @@ SEQ, those of a full traversal; for a CURSOR, those remaining."
 one, so (SUM C) after (NEXT C) sums the rest."
   (make-seq :next (lambda () (lambda () (%cursor-next c)))
                  :size-hint (lambda () (%cursor-size-hint c))
-                 :single-pass t))
+                 :single-pass t
+                 :endless (cursor-endless c)))
 
 (declaim (inline ensure-fn))
 (declaim (ftype (function (function-designator)

@@ -13,6 +13,7 @@
   "Left fold: (F acc x) for each element of IT, starting from INIT.  Returns the final accumulator."
   (let ((f (ensure-fn f)) (acc init) (src (seq it)))
     (declare (function f))
+    (%check-ends src 'fold)
     (%do-fold (x src) (setf acc (funcall f acc x)))
     acc))
 
@@ -51,6 +52,7 @@ conses (key . value); the table is EQL, or pass (hash-table :test equal ...) to
 give MAKE-HASH-TABLE arguments), or any other sequence type specifier (via
 COERCE).  Vectors are preallocated when the size hint is exact."
   (let ((src (seq it)))
+    (%check-ends src 'collect)
     (cond ((eq type 'list)
            (let ((acc '()))
              (%do-fold (x src) (push x acc))
@@ -82,6 +84,7 @@ in fusion.lisp, and CCL rejects the declaration where COLLECT is still unknown."
 (defun sum (it)
   "Sum of the elements of IT; 0 when empty."
   (let ((acc 0) (src (seq it)))
+    (%check-ends src 'sum)
     (%generic (%do-fold (x src) (setf acc (+ acc (the number x)))))
     acc))
 
@@ -91,6 +94,7 @@ in fusion.lisp, and CCL rejects the declaration where COLLECT is still unknown."
 (defun product (it)
   "Product of the elements of IT; 1 when empty."
   (let ((acc 1) (src (seq it)))
+    (%check-ends src 'product)
     (%generic (%do-fold (x src) (setf acc (* acc (the number x)))))
     acc))
 
@@ -103,6 +107,7 @@ left and is consumed).  Unlike CL:LENGTH, works on any iterable and never uses
 the size hint."
   (let ((c 0) (src (seq it)))
     (declare (fixnum c))
+    (%check-ends src 'size)
     (%do-fold (x src) (declare (ignore x)) (incf c))
     c))
 
@@ -242,6 +247,7 @@ BOTH is true when :TEST and :TEST-NOT were both supplied."
 
 (defun %count-core (match key seq start end)
   (declare (function match))
+  (when (and (null end) (seqp seq)) (%check-ends seq 'count))
   (let ((key (and key (ensure-fn key))) (n 0))
     (declare (fixnum n))
     (flet ((visit (x i)
@@ -362,6 +368,7 @@ the range into a vector, which takes O(n) memory."
          (src (seq seq)))
     (declare (function f) (fixnum s e))
     (setq src (window src s (and (< e most-positive-fixnum) e)))
+    (%check-ends src 'reduce)
     (if from-end
         (let* ((v (collect-simple-vector src)) (i (1- (length v))) (acc nil))
           (declare (simple-vector v) (fixnum i))
@@ -448,6 +455,7 @@ numeric comparison BETTER; the first wins ties.  Returns (values x ok)."
   (declare (function better))
   (let ((key (and key (ensure-fn key))) (src (seq it))
         (best nil) (best-key nil) (found nil))
+    (%check-ends src (if (eq better #'<) 'minimum 'maximum))
     (%do-fold (x src)
       (let ((kx (if key (funcall (the function key) x) x)))
         (when (or (not found) (funcall better kx best-key))
@@ -480,6 +488,7 @@ vector is read at its last index, without a traversal."
       (let ((len (length it)))
         (if (> len 0) (values (%generic (aref it (1- len))) t) (values nil nil)))
       (let ((src (seq it)) (last nil) (found nil))
+        (%check-ends src 'last-elt)
         (%do-fold (x src) (setf last x found t))
         (if found (values last t) (values nil nil)))))
 
@@ -509,5 +518,6 @@ when IT is shorter.  Takes at most N+1 elements; a vector is indexed directly."
   "Split IT by PRED: (values matching-list other-list), each in original order."
   (let ((p (ensure-fn pred)) (src (seq it)) (yes '()) (no '()))
     (declare (function p))
+    (%check-ends src 'partition)
     (%do-fold (x src) (if (funcall p x) (push x yes) (push x no)))
     (values (nreverse yes) (nreverse no))))

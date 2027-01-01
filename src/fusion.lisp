@@ -49,6 +49,9 @@ emit a (%FZ-CHOICE fast slow) next-form and register a guard in *FUSION-GUARDS*.
 does, so that retrying means (GO *FUSION-TOP*): no state of an enclosing adapter
 has been touched yet.  Adapters pass it down only when that stays true.")
   (defvar *fusion-self-outer* nil "The value *FUSION-OUTER* had for the node being expanded.")
+  (defvar *fusion-leaves* nil
+    "(form . variable) for each runtime value bound by EXPAND-UNKNOWN, so that
+FUSION-ENDLESS can test it with ENDLESS-P.")
 
   (defun fusion-choose (form which)
     "Replace every (%FZ-CHOICE fast slow) in FORM by the WHICH (:fast or :slow) branch."
@@ -157,6 +160,7 @@ earlier one is redundant.  Walking such a type would visit a vector twice."
     "Source for an arbitrary FORM.  With FAST-PATHS, lists and simple-vectors are
 walked in place; everything else is pulled through (OPEN-NEXT (SEQ FORM))."
     (let ((v (gensym "V")) (nx (gensym "NX")) (x (gensym "X")) (ok (gensym "OK")))
+      (push (cons form v) *fusion-leaves*)
       (flet ((pull ()
                `(multiple-value-bind (,x ,ok) (funcall ,nx) (if ,ok ,x (go ,done)))))
         (if (not fast-paths)
@@ -528,14 +532,92 @@ lets the element through, and yields it."
                             exh `(when (< ,idx ,need) (%bounds-error ,sq ,sv ,ev)) `(go ,done)
                             out))))))))
 
+;;; Endlessness of a literal chain (see docs/endless.md).  FUSION-ENDLESS
+;;; returns T when the chain is statically known never to end, NIL when it is
+;;; not known to, or a form testing the runtime values the answer depends on.
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter *endless-rules*
+    '((iterate . t) (take . nil) (take-while . nil) (map-while . nil)
+      (zip . :all) (chain . :any) (fmap . :fmap) (map . :map)
+      (range . :range) (repeat . :repeat) (cycle . :cycle) (%window . :window)
+      (seq . 0) (enumerate . 0) (dedup . 0) (flatten . 0)
+      (filter . 1) (filter-map . 1) (skip . 1) (skip-while . 1) (step-by . 1)
+      (tap . 1) (flat-map . 1) (chunks . 1) (windows . 1) (split . 1) (split-if . 1)
+      (scan . 2))
+    "Operator -> how its endlessness follows from its arguments: T or NIL, the
+index of the iterable argument whose mark it keeps, or a keyword for the special
+cases in FUSION-ENDLESS.  Operators not listed are not known to be endless.")
+
+  (defun endless-or (xs)
+    (let ((xs (remove nil xs)))
+      (cond ((member t xs) t) ((null xs) nil) ((null (cdr xs)) (car xs)) (t `(or ,@xs)))))
+
+  (defun endless-and (xs)
+    (if (member nil xs)
+        nil
+        (let ((xs (remove t xs)))
+          (cond ((null xs) t) ((null (cdr xs)) (car xs)) (t `(and ,@xs))))))
+
+  (defun constant-nil-p (form)
+    (and (constantp form *fusion-env*) (null (eval form))))
+
+  (defun fusion-endless (form)
+    "T, NIL or a test form (see above) for the source FORM."
+    (let* ((leaf (cdr (assoc form *fusion-leaves* :test #'eq)))
+           (dynamic (and leaf `(%leaf-endless-p ,leaf)))
+           (rule-form (loop for f = form then (macroexpand-1 f *fusion-env*)
+                            while (and (consp f) (symbolp (car f)))
+                            when (assoc (car f) *endless-rules*) return f
+                            unless (macro-function (car f) *fusion-env*) return nil))
+           (static
+             (when rule-form
+               (let ((rule (cdr (assoc (car rule-form) *endless-rules*)))
+                     (args (cdr rule-form)))
+                 (flet ((arg (i) (and (< i (length args)) (fusion-endless (cl:nth i args)))))
+                   (case rule
+                     ((t) t)
+                     ((nil) nil)
+                     (:all (endless-and (cl:map 'list #'fusion-endless args)))
+                     (:any (endless-or (cl:map 'list #'fusion-endless args)))
+                     (:fmap (endless-and (cl:map 'list #'fusion-endless (cdr args))))
+                     (:map (and (equal (first args) ''seq)
+                                (endless-and (cl:map 'list #'fusion-endless (cddr args)))))
+                     (:range (case (length args)
+                               (0 t)
+                               (1 (constant-nil-p (first args)))
+                               (t (constant-nil-p (second args)))))
+                     (:repeat (or (null (cdr args)) (constant-nil-p (second args))))
+                     (:cycle (let ((a (first args)))
+                               (or (eq (arg 0) t)
+                                   (and (constantp a *fusion-env*) (consp (eval a))))))
+                     ;; (%window seq start end ss strict): bounded when END is given
+                     (:window (let ((ev (third args)))
+                                (cond ((null ev) (arg 0))
+                                      ((symbolp ev) (endless-and (list `(null ,ev) (arg 0))))
+                                      (t nil))))
+                     (t (arg rule))))))))
+      (cond ((eq static t) t)
+            ((and static dynamic) `(or ,static ,dynamic))
+            (t (or static dynamic)))))
+
+  (define-condition endless-seq-style-warning (style-warning)
+    ((form :initarg :form :reader endless-seq-style-warning-form)
+     (operation :initarg :operation :reader endless-seq-style-warning-operation))
+    (:report (lambda (c s)
+               (format s "~S never returns: its input ~S never ends.  ~
+                          Bound it with TAKE or TAKE-WHILE."
+                       (endless-seq-style-warning-operation c)
+                       (endless-seq-style-warning-form c))))))
+
 ;;; Consumers
 
 (defmacro with-fusion-context ((env &key split) &body body)
   "Run BODY with the specials one fused expansion collects into bound fresh:
-the macroexpansion environment ENV, no inits or guards yet, and fast/slow
+the macroexpansion environment ENV, no inits, guards or leaves yet, and fast/slow
 splitting on when SPLIT is true.  Consumers and DO-SEQ both expand under it."
   `(let ((*fusion-env* ,env) (*fusion-inits* nil) (*fusion-init-decls* nil)
-         (*fusion-split* ,split) (*fusion-guards* nil))
+         (*fusion-split* ,split) (*fusion-guards* nil) (*fusion-leaves* nil))
      ,@body))
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
@@ -560,17 +642,25 @@ source that is not a recognizable chain).  ENV is the macroexpansion environment
         (with-fusion-context (env :split t)
           (apply (first entry) (cdr form))))))
 
-  (defun fuse-loop (src &key pre post decls body)
+  (defun fuse-loop (src &key pre post decls body check)
     "Wrap the chain SRC in a LET*.  PRE and POST are binding lists evaluated before
 and after SRC's argument forms; BODY is called with (next-form top-tag done-tag)
-and returns the form that runs the loop.  Returns NIL unless SRC is a fusable chain."
-    (let ((src (fusion-recognize src)))
+and returns the form that runs the loop.  Returns NIL unless SRC is a fusable chain.
+CHECK names a consumer that must reach the end of SRC: the loop then signals
+ENDLESS-SEQ-ERROR first when SRC never ends (with a compile-time style warning
+when that is known statically)."
+    (let ((orig src) (src (fusion-recognize src)))
       (when src
         (let ((done (gensym "DONE")) (top (gensym "TOP")))
           (multiple-value-bind (b d n)
               (let ((*fusion-outer* t) (*fusion-top* top)) (fusion-expand src done))
             `(let* (,@pre ,@b ,@post ,@(reverse *fusion-inits*))
                (declare ,@decls ,@d ,@(reverse *fusion-init-decls*))
+               ,@(let ((e (and check (fusion-endless orig))))
+                   (when (eq e t)
+                     (warn 'endless-seq-style-warning :form orig :operation check))
+                   (when e
+                     `((when (and *check-endless* ,e) (%endless-seq-error nil ',check)))))
                ,(if *fusion-guards*
                     `(if (and ,@(reverse *fusion-guards*))
                          ,(funcall body (fusion-choose n :fast) top done)
@@ -593,7 +683,7 @@ STEP, which may (GO DONE) to stop; then RESULT."
 (define-fusion-consumer fold (f init it)
   (multiple-value-bind (fb fd call) (fusion-fn-call f)
     (let ((acc (gensym "ACC")) (x (gensym "X")))
-      (fuse-loop it :pre `(,@fb (,acc ,init)) :decls fd
+      (fuse-loop it :check 'fold :pre `(,@fb (,acc ,init)) :decls fd
                     :body (fuse-body (n top done)
                             (each-loop x n top done `(setq ,acc ,(funcall call acc x)) acc))))))
 
@@ -680,7 +770,7 @@ holding :INITIAL-VALUE, or NIL)."
         (let* ((plan (cl-key-plan parsed seq t))
                (key (getf plan :key)) (iv (getf plan :iv))
                (acc (gensym "ACC")) (have (gensym "HAVE")) (x (gensym "X")))
-          (fuse-loop (getf plan :source) :pre fb :post (getf plan :post)
+          (fuse-loop (getf plan :source) :check 'reduce :pre fb :post (getf plan :post)
                                          :decls (append fd (getf plan :decls))
             :body (fuse-body (n top done)
                     (if iv
@@ -710,13 +800,13 @@ holding :INITIAL-VALUE, or NIL)."
          (acc (gensym "ACC")) (x (gensym "X")) (ty (gensym "TYPE")))
     (cond
       ((eq literal 'list)
-       (fuse-loop it :pre `((,acc nil))
+       (fuse-loop it :check 'collect :pre `((,acc nil))
                      :body (fuse-body (n top done)
                              (each-loop x n top done `(setq ,acc (cons ,x ,acc))
                                         `(nreverse ,acc)))))
       (literal
        (let ((v (gensym "V")) (len (gensym "LEN")) (i (gensym "I")))
-         (fuse-loop it :pre `((,v (make-array 16)) (,len 16) (,i 0))
+         (fuse-loop it :check 'collect :pre `((,v (make-array 16)) (,len 16) (,i 0))
                        :decls `((type simple-vector ,v) (type fixnum ,len ,i))
                        :body (fuse-body (n top done)
                                (each-loop x n top done
@@ -727,7 +817,7 @@ holding :INITIAL-VALUE, or NIL)."
                                                   (setq ,i (1+ ,i)))
                                           `(if (= ,i ,len) ,v (subseq ,v 0 ,i)))))))
       (t
-       (fuse-loop it :pre `((,acc nil)) :post `((,ty ,type))
+       (fuse-loop it :check 'collect :pre `((,acc nil)) :post `((,ty ,type))
                      :body (fuse-body (n top done)
                              (each-loop x n top done `(setq ,acc (cons ,x ,acc))
                                         `(collect (nreverse ,acc) ,ty))))))))
@@ -744,7 +834,7 @@ constant non-numbers do not make the compiler emit type-conflict warnings)."
   ;; addition (phase two), so the sequence of intermediate sums is unchanged.
   (let ((acc (gensym "ACC")) (fa (gensym "FA")) (x (gensym "X")) (r (gensym "R"))
         (slow (gensym "SLOW")))
-    (fuse-loop it :pre `((,acc 0) (,fa 0))
+    (fuse-loop it :check 'sum :pre `((,acc 0) (,fa 0))
                   :decls `((type fixnum ,fa))
                   :body (fuse-body (n top done)
                           `(progn (tagbody ,top
@@ -765,13 +855,13 @@ constant non-numbers do not make the compiler emit type-conflict warnings)."
 
 (define-fusion-consumer product (it)
   (let ((acc (gensym "ACC")) (x (gensym "X")))
-    (fuse-loop it :pre `((,acc 1))
+    (fuse-loop it :check 'product :pre `((,acc 1))
                   :body (fuse-body (n top done)
                           (each-loop x n top done `(setq ,acc (* ,acc (the number ,x))) acc)))))
 
 (define-fusion-consumer size (it)
   (let ((c (gensym "C")) (x (gensym "X")))
-    (fuse-loop it :pre `((,c 0)) :decls `((type fixnum ,c))
+    (fuse-loop it :check 'size :pre `((,c 0)) :decls `((type fixnum ,c))
                   :body (fuse-body (n top done)
                           (each-loop x n top done `(setq ,c (1+ ,c)) c)))))
 
@@ -869,7 +959,7 @@ Returns NIL (decline) for keywords that cannot be fused."
       (multiple-value-bind (kb kd call) (fusion-fn-call (second keys) :nullable t)
         (let ((best (gensym "BEST")) (bk (gensym "BKEY")) (found (gensym "FOUND"))
               (x (gensym "X")) (kx (gensym "KX")))
-          (fuse-loop it :post kb :decls kd
+          (fuse-loop it :check (if (eq better '<) 'minimum 'maximum) :post kb :decls kd
                         :body (fuse-body (n top done)
                                 `(let ((,best nil) (,bk nil) (,found nil))
                                    ,(each-loop x n top done
@@ -884,7 +974,7 @@ Returns NIL (decline) for keywords that cannot be fused."
 
 (define-fusion-consumer last-elt (it)
   (let ((res (gensym "RES")) (found (gensym "FOUND")) (x (gensym "X")))
-    (fuse-loop it :pre `((,res nil) (,found nil))
+    (fuse-loop it :check 'last-elt :pre `((,res nil) (,found nil))
                   :body (fuse-body (n top done)
                           (each-loop x n top done `(setf ,res ,x ,found t)
                                      `(if ,found (values ,res t) (values nil nil)))))))
